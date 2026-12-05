@@ -1,0 +1,4 @@
+/starloft-server-agent
+/config.json
+*.log
+*.exe

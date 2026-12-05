@@ -1,0 +1,14 @@
+{
+  "master_url": "wss://api.example.com/api/v1/server/agent/ws",
+  "host_code": "kvm-cn-sh-01",
+  "agent_token": "replace-with-token-from-admin",
+  "public_ip": "192.0.2.10",
+  "bridge": "br-public",
+  "disk_dir": "/var/lib/starloft-server/instances",
+  "image_dir": "/var/lib/starloft-server/images",
+  "state_dir": "/var/lib/starloft-server/state",
+  "max_instances": 50,
+  "heartbeat_seconds": 15,
+  "create_concurrency": 1,
+  "stop_timeout_seconds": 90
+}

@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "images": [
+    {
+      "id": "ubuntu-24.04",
+      "name": "Ubuntu 24.04 LTS",
+      "file": "ubuntu-24.04.qcow2",
+      "url": "https://github.com/YOUR_ORG/YOUR_REPO/releases/download/images-v1/ubuntu-24.04.qcow2",
+      "sha256": "REPLACE_WITH_64_HEX_SHA256"
+    }
+  ]
+}
