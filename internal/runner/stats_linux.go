@@ -32,8 +32,9 @@ func (r *Runner) HostStats() protocol.Heartbeat {
 		diskAvailable = stat.Bavail * uint64(stat.Bsize)
 	}
 	return protocol.Heartbeat{
-		Timestamp: time.Now().Unix(), CPUUsage: cpuUsage(), MemUsedMB: memTotal - memAvailable,
-		DiskUsedGB: int64((diskTotal - diskAvailable) / 1024 / 1024 / 1024), Instances: r.Instances(),
+		Timestamp: time.Now().Unix(), CPUUsage: cpuUsage(), MemTotalMB: memTotal, MemUsedMB: memTotal - memAvailable,
+		DiskTotalGB: int64(diskTotal / 1024 / 1024 / 1024), DiskUsedGB: int64((diskTotal - diskAvailable) / 1024 / 1024 / 1024),
+		Instances: r.Instances(),
 	}
 }
 

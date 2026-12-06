@@ -31,13 +31,28 @@ func New(cfg config.Config, metadata *Metadata, logger *log.Logger) *Runner {
 	return &Runner{cfg: cfg, metadata: metadata, logger: logger, createCh: make(chan struct{}, cfg.CreateConcurrency)}
 }
 
-func (r *Runner) Execute(ctx context.Context, cmd protocol.Command) protocol.CommandResult {
-	result := protocol.CommandResult{CmdID: cmd.CmdID, Action: cmd.Action, Data: map[string]interface{}{}}
-	if !idPattern.MatchString(cmd.CmdID) || !instancePattern.MatchString(cmd.Instance) {
+// Execute 执行一条主控指令。返回值必须经 defer 修正后再返回：Go 在求值返回值
+// 之后就拷贝结果，defer 里对具名返回值之外的结构体所做的修改会丢失。
+func (r *Runner) Execute(ctx context.Context, cmd protocol.Command) (result protocol.CommandResult) {
+	result = protocol.CommandResult{CmdID: cmd.CmdID, Action: cmd.Action, Data: map[string]interface{}{}}
+	if !idPattern.MatchString(cmd.CmdID) || cmd.Instance != "" && !instancePattern.MatchString(cmd.Instance) {
 		result.Error = "cmd_id 或 instance 格式无效"
 		return result
 	}
-	if cmd.Action != "sync" && cmd.Action != "create" && cmd.Action != "delete" {
+	if cmd.Action == "sync" {
+		if cmd.Instance != "" {
+			result.Error = "sync 指令不需要 instance"
+			return result
+		}
+		result.Data = map[string]interface{}{"instances": r.Instances()}
+		result.OK = true
+		return result
+	}
+	if cmd.Instance == "" {
+		result.Error = "缺少 instance"
+		return result
+	}
+	if cmd.Action != "create" && cmd.Action != "delete" {
 		if _, err := r.metadata.Instance(cmd.Instance); err != nil {
 			result.Error = "实例不属于本 Agent 管理"
 			return result
@@ -90,8 +105,6 @@ func (r *Runner) Execute(ctx context.Context, cmd protocol.Command) protocol.Com
 		result.Data, result.Error = r.reinstall(ctx, cmd)
 	case "reset-password":
 		result.Error = "cloud-init 不支持直接重置已交付虚拟机密码，请使用重装或后台救援流程"
-	case "sync":
-		result.Data = map[string]interface{}{"instances": r.Instances()}
 	default:
 		result.Error = "不支持的操作: " + cmd.Action
 	}
@@ -267,6 +280,8 @@ func (r *Runner) power(ctx context.Context, cmd protocol.Command) (interface{}, 
 }
 
 func (r *Runner) delete(ctx context.Context, instance string) (interface{}, string) {
+	// 孤儿实例：元数据存在但虚拟机已不在（例如管理员在宿主机上手工删除）。
+	// 磁盘目录可能仍占着空间，undefine 不存在时也要继续清理目录与元数据。
 	_, _ = run(ctx, "virsh", "destroy", instance)
 	if _, err := run(ctx, "virsh", "undefine", instance, "--nvram"); err != nil && !strings.Contains(err.Error(), "Domain not found") && !strings.Contains(err.Error(), "找不到") {
 		return nil, "删除虚拟机定义: " + err.Error()

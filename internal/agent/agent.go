@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -58,9 +57,8 @@ func (a *Agent) connect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	query := u.Query()
-	query.Set("host_code", a.cfg.HostCode)
-	u.RawQuery = query.Encode()
+	// host_code 由主控按查询参数读取；token 只走 Authorization 头，不进 URL 与访问日志。
+	u.RawQuery = url.Values{"host_code": {a.cfg.HostCode}}.Encode()
 	wsCfg, err := websocket.NewConfig(u.String(), "http://localhost/")
 	if err != nil {
 		return err
@@ -78,7 +76,8 @@ func (a *Agent) connect(ctx context.Context) error {
 	stats := a.runner.HostStats()
 	hello := protocol.Hello{
 		AgentVersion: "1.0.0", Hostname: hostname, PublicIP: a.cfg.PublicIP,
-		CPUCores: runtime.NumCPU(), MaxInstances: a.cfg.MaxInstances, Hypervisor: "KVM/QEMU (libvirt/virsh)",
+		CPUCores: runtime.NumCPU(), MemMB: stats.MemTotalMB, DiskGB: stats.DiskTotalGB,
+		MaxInstances: a.cfg.MaxInstances, Hypervisor: "KVM/QEMU (libvirt/virsh)",
 	}
 	var writeMu sync.Mutex
 	send := func(kind string, payload interface{}) error {
@@ -119,8 +118,10 @@ func (a *Agent) connect(ctx context.Context) error {
 		}
 	}()
 	go func() {
+		// 读超时只在空闲时生效：主控没有指令时靠心跳维持连接，超过两个心跳周期加 30 秒
+		// 仍收不到任何帧（含 pong）即视为断线重连。
 		_ = ws.SetReadDeadline(time.Now().Add(2*a.cfg.Heartbeat() + 30*time.Second))
-		decoder := json.NewDecoder(io.LimitReader(ws, 16*1024*1024))
+		decoder := json.NewDecoder(ws)
 		for {
 			var message protocol.Message
 			if err := decoder.Decode(&message); err != nil {

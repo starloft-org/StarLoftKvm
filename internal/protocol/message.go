@@ -25,11 +25,13 @@ type InstanceState struct {
 }
 
 type Heartbeat struct {
-	Timestamp  int64           `json:"ts"`
-	CPUUsage   float64         `json:"cpu_usage"`
-	MemUsedMB  int64           `json:"mem_used_mb"`
-	DiskUsedGB int64           `json:"disk_used_gb"`
-	Instances  []InstanceState `json:"instances"`
+	Timestamp   int64           `json:"ts"`
+	CPUUsage    float64         `json:"cpu_usage"`
+	MemTotalMB  int64           `json:"mem_total_mb"`
+	MemUsedMB   int64           `json:"mem_used_mb"`
+	DiskTotalGB int64           `json:"disk_total_gb"`
+	DiskUsedGB  int64           `json:"disk_used_gb"`
+	Instances   []InstanceState `json:"instances"`
 }
 
 type Command struct {
