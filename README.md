@@ -20,6 +20,7 @@ Linux KVM/QEMU 宿主机被控端。主动通过 WSS 连接主控，使用 `virs
 - x86_64 Linux；Ubuntu 22.04/24.04、Debian 12、Rocky/AlmaLinux 9。
 - BIOS 已启用 Intel VT-x/AMD-V，`/dev/kvm` 可用。
 - libvirt、QEMU、virt-install、cloud-image-utils、arping；安装器自动安装。
+- 虚拟机统一使用 q35 + 传统 BIOS（SeaBIOS）启动，不需要 UEFI/OVMF；母镜像需支持 BIOS 引导。
 - 公网 Linux Bridge（默认 `br-public`）、宿主机独立公网 IP 和上联网络；Ubuntu 22.04/24.04 上安装器可自动创建网桥，其他网络管理方式需运维预先配置。
 - 区域内所有宿主机均可直接使用该区域 IP 池的公网地址和网关。
 - 云镜像支持 cloud-init NoCloud、virtio 磁盘和 virtio 网卡。第一期只支持 Linux。

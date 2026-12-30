@@ -164,7 +164,7 @@ func (r *Runner) create(ctx context.Context, cmd protocol.Command) (interface{},
 	defer func() {
 		if !complete {
 			_, _ = run(context.Background(), "virsh", "destroy", p.InstanceNo)
-			_, _ = run(context.Background(), "virsh", "undefine", p.InstanceNo, "--nvram")
+			_, _ = run(context.Background(), "virsh", "undefine", p.InstanceNo)
 			if err := os.RemoveAll(diskDir); err != nil {
 				r.logger.Printf("清理失败实例目录失败 instance=%s err=%v", p.InstanceNo, err)
 			}
@@ -210,18 +210,10 @@ func (r *Runner) define(ctx context.Context, p CreateParams, dir string) error {
 		"--disk", "path=" + filepath.Join(dir, "system.qcow2") + ",format=qcow2,bus=virtio",
 		"--disk", "path=" + filepath.Join(dir, "cloud-init.iso") + ",device=cdrom,bus=sata,readonly=on",
 		"--network", "bridge=" + p.Bridge + ",model=virtio,mac=" + p.MACAddress,
-		"--graphics", "none", "--noautoconsole", "--boot", "uefi",
+		"--graphics", "none", "--noautoconsole", "--boot", "hd",
 	}
 	if _, err := run(ctx, "virt-install", args...); err != nil {
-		// Minimal cloud images may not have a UEFI firmware installed; use BIOS only
-		// when the administrator has not installed OVMF.
-		if strings.Contains(err.Error(), "uefi") || strings.Contains(err.Error(), "firmware") {
-			args[len(args)-1] = "hd"
-			_, err = run(ctx, "virt-install", args...)
-		}
-		if err != nil {
-			return fmt.Errorf("定义虚拟机: %w", err)
-		}
+		return fmt.Errorf("定义虚拟机: %w", err)
 	}
 	return nil
 }
@@ -283,7 +275,7 @@ func (r *Runner) delete(ctx context.Context, instance string) (interface{}, stri
 	// 孤儿实例：元数据存在但虚拟机已不在（例如管理员在宿主机上手工删除）。
 	// 磁盘目录可能仍占着空间，undefine 不存在时也要继续清理目录与元数据。
 	_, _ = run(ctx, "virsh", "destroy", instance)
-	if _, err := run(ctx, "virsh", "undefine", instance, "--nvram"); err != nil && !strings.Contains(err.Error(), "Domain not found") && !strings.Contains(err.Error(), "找不到") {
+	if _, err := run(ctx, "virsh", "undefine", instance); err != nil && !strings.Contains(err.Error(), "Domain not found") && !strings.Contains(err.Error(), "找不到") {
 		return nil, "删除虚拟机定义: " + err.Error()
 	}
 	dir, err := r.instanceDir(instance)
