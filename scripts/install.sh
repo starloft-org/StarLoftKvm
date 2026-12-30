@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# 以 root 在 KVM 宿主机执行。不会配置 NAT、改写公网网桥或修改宿主机 IP。
+# 以 root 在 KVM 宿主机执行。不会配置 NAT；Ubuntu/netplan 下网桥不存在时会调用 setup-bridge.py 创建网桥。
 # 用法：sudo ./scripts/install.sh /path/to/config.json /path/to/starloft-server-agent ./images.json
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -58,7 +58,6 @@ DISK_DIR="${SETTINGS[1]}"
 IMAGE_DIR_FROM_CONFIG="${SETTINGS[2]}"
 STATE_DIR="${SETTINGS[3]}"
 [[ "$IMAGE_DIR_FROM_CONFIG" == "$IMAGE_DIR" ]] || { echo "IMAGE_DIR 与 config.image_dir 不一致: $IMAGE_DIR_FROM_CONFIG" >&2; exit 1; }
-[[ -d "/sys/class/net/${BRIDGE}/bridge" ]] || { echo "公网网桥 ${BRIDGE} 不存在，请先由运维配置网桥及宿主机独立公网 IP" >&2; exit 1; }
 for directory in "$DISK_DIR" "$IMAGE_DIR" "$STATE_DIR"; do
     [[ "$directory" == /* && "$directory" != "/" && "$directory" != *'..'* ]] || { echo "实例路径非法: $directory" >&2; exit 1; }
     install -d -m 700 "$directory"
@@ -105,6 +104,26 @@ if [[ "${INSTALL_ONLY_IMAGES:-0}" == "1" ]]; then
     echo '镜像下载与校验已完成，未改动服务或网络。'
     exit 0
 fi
+
+PENDING_FILE=/var/lib/starloft-server/network-backup/pending
+if [[ -f "$PENDING_FILE" ]]; then
+    PENDING_DIR="$(cat "$PENDING_FILE")"
+    echo "存在待确认的网桥配置变更（${PENDING_DIR}）：" >&2
+    echo "  确认网络可用: sudo python3 ${PENDING_DIR}/rollback.py --confirm" >&2
+    echo "  立即回滚: sudo python3 ${PENDING_DIR}/rollback.py --rollback ${PENDING_DIR}" >&2
+    echo "确认或等待自动回滚后再重新运行安装器。" >&2
+    exit 1
+fi
+if [[ ! -d "/sys/class/net/${BRIDGE}/bridge" ]]; then
+    if [[ "${STARLOFT_SETUP_BRIDGE:-1}" == "0" ]]; then
+        echo "公网网桥 ${BRIDGE} 不存在；请先由运维配置网桥及宿主机独立公网 IP，或去掉 STARLOFT_SETUP_BRIDGE=0 让安装器自动创建" >&2
+        exit 1
+    fi
+    echo "未发现公网网桥 ${BRIDGE}，尝试通过 netplan 自动创建（Ubuntu）"
+    python3 "${ROOT_DIR}/scripts/setup-bridge.py" --config "$CONFIG_TMP" --watchdog "${STARLOFT_BRIDGE_WATCHDOG:-600}"
+fi
+[[ -d "/sys/class/net/${BRIDGE}/bridge" ]] || { echo "公网网桥 ${BRIDGE} 不存在，自动创建未完成" >&2; exit 1; }
+
 install -d -m 700 /etc/starloft-server-agent
 install -m 600 "$CONFIG_TMP" /etc/starloft-server-agent/config.json
 install -m 600 "$MANIFEST" /etc/starloft-server-agent/images.json
@@ -115,3 +134,9 @@ systemctl daemon-reload
 systemctl enable --now starloft-server-agent
 systemctl restart starloft-server-agent
 systemctl --no-pager --full status starloft-server-agent
+
+if [[ -f "$PENDING_FILE" ]]; then
+    echo
+    echo "网桥 ${BRIDGE} 已创建，但网络配置仍待确认。请新开一个 SSH 会话确认登录正常后执行（超时未确认会自动恢复原网络配置）："
+    echo "  sudo python3 $(cat "$PENDING_FILE")/rollback.py --confirm"
+fi

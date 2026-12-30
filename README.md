@@ -13,13 +13,14 @@ Linux KVM/QEMU 宿主机被控端。主动通过 WSS 连接主控，使用 `virs
 - qcow2 backing file，母镜像只读复用；失败清理实例半成品，不删除母镜像。
 - 检查实例路径、镜像文件名、MAC、网关、IP 冲突及宿主机 IP 冲突。
 - systemd 托管，安装器从 GitHub HTTPS URL 下载镜像并校验 SHA256 和 qcow2 格式。
+- Ubuntu/netplan 宿主机上，安装器可在网桥不存在时自动创建公网网桥并迁移宿主机 IPv4。
 
 ## 环境要求
 
 - x86_64 Linux；Ubuntu 22.04/24.04、Debian 12、Rocky/AlmaLinux 9。
 - BIOS 已启用 Intel VT-x/AMD-V，`/dev/kvm` 可用。
 - libvirt、QEMU、virt-install、cloud-image-utils、arping；安装器自动安装。
-- 运维预先配置 `br-public` 公网 Linux Bridge、宿主机独立公网 IP 和上联网络。
+- 公网 Linux Bridge（默认 `br-public`）、宿主机独立公网 IP 和上联网络；Ubuntu 22.04/24.04 上安装器可自动创建网桥，其他网络管理方式需运维预先配置。
 - 区域内所有宿主机均可直接使用该区域 IP 池的公网地址和网关。
 - 云镜像支持 cloud-init NoCloud、virtio 磁盘和 virtio 网卡。第一期只支持 Linux。
 - Agent 以 root 运行，用于 system libvirt；不要运行在非受信宿主机。
@@ -61,7 +62,32 @@ chmod +x scripts/*.sh
 sudo ./scripts/install.sh ./config.json ./starloft-server-agent ./images.json
 ```
 
-安装器仅安装依赖、镜像、配置、二进制和 systemd 服务；**不会创建或修改公网网桥，不会设置宿主机 IP，不会配置 NAT**。
+安装器安装依赖、镜像、配置、二进制和 systemd 服务，并保证网桥就绪；**不配置 NAT**。Ubuntu/netplan 宿主机上若 `config.bridge` 不存在，安装器会自动创建网桥并迁移宿主机公网 IP（见下节）；其他发行版或网络管理方式仍需运维预先配置网桥。
+
+### 公网网桥（Ubuntu / netplan 自动创建）
+
+`config.bridge` 不存在时，`install.sh` 在镜像下载完成后调用 `scripts/setup-bridge.py`：
+
+- 自动探测唯一 IPv4 默认路由所在的上联网卡、该网卡上唯一的全局 IPv4（必须等于 `config.public_ip`）、网关、当前 DNS 和 MAC。只迁移 IPv4 与默认路由。
+- 写入 `/etc/netplan/99-starloft-bridge.yaml`：宿主机 IPv4、默认路由、DNS 迁移到网桥，原网卡作为桥端口；网桥沿用原网卡 MAC；不启用 STP。
+- 应用前执行 `netplan generate` 检查，应用后检查网桥地址、桥端口和默认路由。
+- 应用前安排 systemd 定时器：默认 **600 秒**内未执行 `--confirm` 就自动恢复原配置；生成、应用或校验任一步失败会立即回滚。
+- 自动创建目前只支持 netplan（Ubuntu 22.04/24.04）。Debian 12、Rocky/AlmaLinux 9 等其它网络管理方式仍需运维预先配置网桥。
+
+环境变量：`STARLOFT_SETUP_BRIDGE=0` 关闭自动创建（网桥必须已存在）；`STARLOFT_BRIDGE_WATCHDOG=秒` 调整自动回滚时间（默认 600，0 关闭自动回滚）。
+
+也可以先用 `--dry-run` 查看识别结果和将写入的配置：
+
+```bash
+sudo python3 scripts/setup-bridge.py --config config.json --dry-run
+sudo python3 scripts/setup-bridge.py --config config.json
+# 另开 SSH 确认可登录后执行（路径中的时间目录见脚本输出）
+sudo python3 /var/lib/starloft-server/network-backup/<时间>/rollback.py --confirm
+# 或立即回滚（不确认则等待自动回滚）
+sudo python3 /var/lib/starloft-server/network-backup/<时间>/rollback.py --rollback /var/lib/starloft-server/network-backup/<时间>
+```
+
+上联网卡不是唯一默认路由、网卡上有多个 IPv4、存在全局 IPv6 地址或额外非默认 IPv4 路由、`public_ip` 不在上联网卡上时会拒绝执行，以免丢失现有配置；可显式指定 `--uplink`、`--address IP/前缀`、`--gateway`、`--dns`，确认覆盖已有地址、路由或非本脚本生成的 netplan 文件时加 `--force`。原 netplan 文件、脚本副本与状态保存在 `/var/lib/starloft-server/network-backup/`；安装结束时若配置仍待确认，会再次打印确认命令。
 
 配置项：
 
@@ -71,7 +97,7 @@ sudo ./scripts/install.sh ./config.json ./starloft-server-agent ./images.json
 | `host_code` | 后台宿主机唯一编码 |
 | `agent_token` | 后台生成密钥 |
 | `public_ip` | 宿主机独立公网 IPv4，仅标识与冲突校验 |
-| `bridge` | 已配置的公网网桥，默认 `br-public` |
+| `bridge` | 公网网桥名，默认 `br-public`；Ubuntu 上不存在时会自动创建 |
 | `disk_dir` | 实例系统盘、cloud-init 目录 |
 | `image_dir` | GitHub 下载的只读母镜像目录 |
 | `state_dir` | 实例元数据、指令回执 |
