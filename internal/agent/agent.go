@@ -141,6 +141,8 @@ func (a *Agent) connect(ctx context.Context) error {
 				timeout := 3 * time.Minute
 				if cmd.Action == "create" || cmd.Action == "reinstall" {
 					timeout = 20 * time.Minute
+				} else if cmd.Action == "pull-image" {
+					timeout = 60 * time.Minute
 				}
 				commandCtx, commandCancel := context.WithTimeout(ctx, timeout)
 				defer commandCancel()

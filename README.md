@@ -7,12 +7,13 @@ Linux KVM/QEMU 宿主机被控端。主动通过 WSS 连接主控，使用 `virs
 ## 已实现
 
 - WebSocket 反连、Authorization Bearer 认证、心跳、断线指数退避重连。
-- `create`、`start`、`stop`、`reboot`、`destroy`、`delete`、`status`、`sync`、`reinstall`。
+- `create`、`start`、`stop`、`reboot`、`destroy`、`delete`、`status`、`sync`、`reinstall`、`pull-image`。
 - 单实例串行锁、建机并发限制、本地持久化指令回执；同一 `cmd_id` 重试返回原结果。
 - 固定公网 IP、前缀、网关、DNS、MAC 的 NoCloud network-config v2。
 - qcow2 backing file，母镜像只读复用；失败清理实例半成品，不删除母镜像。
 - 检查实例路径、镜像文件名、MAC、网关、IP 冲突及宿主机 IP 冲突。
-- systemd 托管，安装器从 GitHub HTTPS URL 下载镜像并校验 SHA256 和 qcow2 格式。
+- `pull-image` 从镜像服务器下载母镜像到 `image_dir`，校验大小、SHA256 和 qcow2 格式后原子落盘；同名文件不覆盖。
+- systemd 托管；安装器可选沿用 `images.json` 从 GitHub HTTPS URL 下载镜像并校验。
 - Ubuntu/netplan 宿主机上，安装器可在网桥不存在时自动创建公网网桥并迁移宿主机 IPv4。
 
 ## 环境要求
@@ -37,19 +38,16 @@ make build
 # 产物：./starloft-server-agent（Linux amd64，无 CGO）
 ```
 
-## 镜像 GitHub Release 分发
+## 镜像
 
-1. 将 qcow2 母镜像作为 GitHub Release Asset 上传。
-2. 计算 SHA256：
+母镜像为 qcow2，由独立的 StarLoft 镜像服务器（`starloft-image-server`）托管。主控后台「镜像管理」把新 qcow2 上传到镜像服务器后：
 
-   ```bash
-   sha256sum ubuntu-24.04.qcow2
-   ```
+- 在宿主机详情页「镜像」逐个点击拉取，或在镜像页勾选镜像后批量同步宿主机；
+- 主控下发 `pull-image` 指令，宿主机从镜像服务器下载到 `config.image_dir`，校验 `size_bytes`、`sha256` 和 qcow2 格式，成功后才原子替换到最终文件名；
+- 已存在且 SHA256 相同的母镜像直接复用；已存在但内容不同则拒绝覆盖，避免破坏引用母镜像的已有实例差分盘；
+- 不同版本必须使用不同文件名。主控 `create.image_path` 只传文件名，例如 `ubuntu-24.04.qcow2`，不传 URL、绝对路径或其他目录。
 
-3. 复制 `images.example.json` 为 `images.json`，替换 URL 和真实哈希。URL 必须为 `https://github.com/...`。
-4. 安装时所有镜像拉取到 `config.image_dir`。主控 `create.image_path` 只传文件名，例如 `ubuntu-24.04.qcow2`，不传 URL、绝对路径或其他目录。
-5. 私库可通过环境变量传入 `GITHUB_TOKEN`，不要把 Token 写进配置或清单。
-6. 更新镜像后仅影响新实例；已有差分盘不应改变 backing file。建议不同版本使用不同文件名。
+旧的 `images.json` + `fetch-images.sh` 方式保留作兼容：安装时显式传入第三个参数 `images.json` 才会从 GitHub HTTPS URL 下载并校验。新部署不传清单即可，镜像通过后台镜像服务器拉取。更新镜像后仅影响新实例；已有差分盘不应改变 backing file。
 
 母镜像制作建议：使用发行版官方 GenericCloud qcow2；通过 `virt-customize` 等可信流程安装必要组件，完成清理后关机；检查镜像内 cloud-init、SSH 和 DHCP 不会覆盖 NoCloud 的固定网络。不要把母镜像直接用于实例写入。
 
@@ -57,17 +55,17 @@ make build
 
 ```bash
 cp config.example.json config.json
-cp images.example.json images.json
-# 编辑 config.json 和 images.json，生产必须使用 wss://。
+# 编辑 config.json，生产必须使用 wss://。
 chmod +x scripts/*.sh
-sudo ./scripts/install.sh ./config.json ./starloft-server-agent ./images.json
+sudo ./scripts/install.sh ./config.json ./starloft-server-agent
+# 如需沿用旧的 GitHub 镜像清单下载：最后再追加 ./images.json
 ```
 
-安装器安装依赖、镜像、配置、二进制和 systemd 服务，并保证网桥就绪；**不配置 NAT**。Ubuntu/netplan 宿主机上若 `config.bridge` 不存在，安装器会自动创建网桥并迁移宿主机公网 IP（见下节）；其他发行版或网络管理方式仍需运维预先配置网桥。
+安装器安装依赖、配置、二进制和 systemd 服务，并保证网桥就绪；**不配置 NAT**。默认不下载母镜像，由后台镜像服务器下发拉取。Ubuntu/netplan 宿主机上若 `config.bridge` 不存在，安装器会自动创建网桥并迁移宿主机公网 IP（见下节）；其他发行版或网络管理方式仍需运维预先配置网桥。
 
 ### 公网网桥（Ubuntu / netplan 自动创建）
 
-`config.bridge` 不存在时，`install.sh` 在镜像下载完成后调用 `scripts/setup-bridge.py`：
+`config.bridge` 不存在时，`install.sh` 在配置与依赖准备完成后调用 `scripts/setup-bridge.py`：
 
 - 自动探测唯一 IPv4 默认路由所在的上联网卡、该网卡上唯一的全局 IPv4（必须等于 `config.public_ip`）、网关、当前 DNS 和 MAC。只迁移 IPv4 与默认路由。
 - 写入 `/etc/netplan/99-starloft-bridge.yaml`：宿主机 IPv4、默认路由、DNS 迁移到网桥，原网卡作为桥端口；网桥沿用原网卡 MAC；不启用 STP。
@@ -100,7 +98,7 @@ sudo python3 /var/lib/starloft-server/network-backup/<时间>/rollback.py --roll
 | `public_ip` | 宿主机独立公网 IPv4，仅标识与冲突校验 |
 | `bridge` | 公网网桥名，默认 `br-public`；Ubuntu 上不存在时会自动创建 |
 | `disk_dir` | 实例系统盘、cloud-init 目录 |
-| `image_dir` | GitHub 下载的只读母镜像目录 |
+| `image_dir` | 母镜像目录（`pull-image` 从镜像服务器下载到这里） |
 | `state_dir` | 实例元数据、指令回执 |
 | `max_instances` | 最大实例数，主控也应执行容量限制 |
 | `heartbeat_seconds` | 5–300，建议 15 |
@@ -164,13 +162,35 @@ Authorization: Bearer <agent_token>
 
 其他指令均使用同一信封，参数为空对象 `{}`。`sync` 返回本 Agent 管理的全部实例；不枚举或操作宿主机上的其他 libvirt VM。`reinstall` 使用本机保存的原始镜像、规格和网络参数重建，是**不可恢复的数据清空操作**，主控需二次确认。
 
+宿主机镜像拉取指令（不需要 `instance`）：
+
+```json
+{
+  "type": "command",
+  "payload": {
+    "cmd_id": "cmd-pull-001",
+    "action": "pull-image",
+    "instance": "",
+    "params": {
+      "file": "ubuntu-24.04.qcow2",
+      "url": "https://img.example.com/images/ubuntu-24.04.qcow2",
+      "sha256": "64 位小写 hex",
+      "size_bytes": 607000000
+    }
+  }
+}
+```
+
+成功回执的 `data` 包含 `file`、`sha256`、`size_bytes`、`status: ready` 和 `already_present`。`url` 只接受 http/https；生产应使用 HTTPS。拉取失败会回滚临时文件，不留下半成品；拉取超时（被控端 60 分钟）由主控将宿主机镜像状态置为失败。
+
 ## 运维
 
 ```bash
 systemctl status starloft-server-agent
 journalctl -u starloft-server-agent -f
 /usr/local/bin/starloft-server-agent -config /etc/starloft-server-agent/config.json -check
-sudo ./scripts/fetch-images.sh
+# 旧方式（可选）：按 images.json 重新拉取母镜像
+# sudo ./scripts/fetch-images.sh
 ```
 
 ## 当前边界
@@ -179,4 +199,4 @@ sudo ./scripts/fetch-images.sh
 - 不保证 cloud-init 完成 SSH 启动；`create` 成功表示 VM 已创建并启动。主控后续可增加 guest-agent 在线探测。
 - 未实现动态 CPU/内存调整、数据盘、带宽限速、VNC、快照、迁移、Windows 和直接重置密码。
 - 删除/reinstall 会物理清理对应实例目录；IP 是否重新可售由主控在收到成功回执后决定。
-- 已在本机通过 Go 单测、vet 和 Linux amd64 编译。仍需在真实 KVM 宿主机、目标网段和 GitHub 镜像上执行集成验收。
+- 已在本机通过 Go 单测、vet 和 Linux amd64 编译。仍需在真实 KVM 宿主机、目标网段和镜像服务器上执行集成验收。

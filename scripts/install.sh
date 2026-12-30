@@ -2,12 +2,13 @@
 set -Eeuo pipefail
 
 # 以 root 在 KVM 宿主机执行。不会配置 NAT；Ubuntu/netplan 下网桥不存在时会调用 setup-bridge.py 创建网桥。
-# 用法：sudo ./scripts/install.sh /path/to/config.json /path/to/starloft-server-agent ./images.json
+# 用法：sudo ./scripts/install.sh /path/to/config.json /path/to/starloft-server-agent [images.json]
+# 不传 images.json 时只安装 agent；母镜像由后台镜像服务器上传并下发到宿主机。
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG_SOURCE="${1:-${ROOT_DIR}/config.example.json}"
 BINARY_SOURCE="${2:-${ROOT_DIR}/starloft-server-agent}"
-MANIFEST="${3:-${ROOT_DIR}/images.json}"
+MANIFEST="${3:-}"
 INSTALL_PREFIX="${INSTALL_PREFIX:-/usr/local/bin}"
 IMAGE_DIR="${IMAGE_DIR:-/var/lib/starloft-server/images}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
@@ -15,7 +16,9 @@ GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 [[ $EUID -eq 0 ]] || { echo '请使用 root 或 sudo 执行' >&2; exit 1; }
 [[ -f "$CONFIG_SOURCE" ]] || { echo "配置文件不存在: $CONFIG_SOURCE" >&2; exit 1; }
 [[ -x "$BINARY_SOURCE" ]] || { echo "Linux amd64 被控端不存在: $BINARY_SOURCE（先 make build）" >&2; exit 1; }
-[[ -f "$MANIFEST" ]] || { echo "镜像清单不存在: $MANIFEST" >&2; exit 1; }
+if [[ -n "$MANIFEST" ]]; then
+    [[ -f "$MANIFEST" ]] || { echo "镜像清单不存在: $MANIFEST" >&2; exit 1; }
+fi
 for command in curl python3 sha256sum qemu-img systemctl install; do
     command -v "$command" >/dev/null || { echo "缺少安装依赖: $command" >&2; exit 1; }
 done
@@ -63,6 +66,7 @@ for directory in "$DISK_DIR" "$IMAGE_DIR" "$STATE_DIR"; do
     install -d -m 700 "$directory"
 done
 
+if [[ -n "$MANIFEST" ]]; then
 mapfile -t IMAGES < <(python3 - "$MANIFEST" <<'PY'
 import json, re, sys
 from urllib.parse import urlparse
@@ -99,6 +103,9 @@ for record in "${IMAGES[@]}"; do
         echo "镜像安装完成: $destination"
     fi
 done
+else
+    echo '未提供镜像清单，跳过母镜像下载；安装后可在后台宿主机详情页从镜像服务器拉取镜像。'
+fi
 
 if [[ "${INSTALL_ONLY_IMAGES:-0}" == "1" ]]; then
     echo '镜像下载与校验已完成，未改动服务或网络。'
@@ -126,7 +133,9 @@ fi
 
 install -d -m 700 /etc/starloft-server-agent
 install -m 600 "$CONFIG_TMP" /etc/starloft-server-agent/config.json
-install -m 600 "$MANIFEST" /etc/starloft-server-agent/images.json
+if [[ -n "$MANIFEST" ]]; then
+    install -m 600 "$MANIFEST" /etc/starloft-server-agent/images.json
+fi
 install -m 755 "$BINARY_SOURCE" "${INSTALL_PREFIX}/starloft-server-agent"
 install -m 644 "${ROOT_DIR}/deploy/starloft-server-agent.service" /etc/systemd/system/starloft-server-agent.service
 "${INSTALL_PREFIX}/starloft-server-agent" -config /etc/starloft-server-agent/config.json -check

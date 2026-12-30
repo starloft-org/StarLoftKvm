@@ -20,11 +20,12 @@ import (
 )
 
 type Runner struct {
-	cfg      config.Config
-	metadata *Metadata
-	logger   *log.Logger
-	locks    sync.Map
-	createCh chan struct{}
+	cfg        config.Config
+	metadata   *Metadata
+	logger     *log.Logger
+	locks      sync.Map
+	imageLocks sync.Map
+	createCh   chan struct{}
 }
 
 func New(cfg config.Config, metadata *Metadata, logger *log.Logger) *Runner {
@@ -46,6 +47,26 @@ func (r *Runner) Execute(ctx context.Context, cmd protocol.Command) (result prot
 		}
 		result.Data = map[string]interface{}{"instances": r.Instances()}
 		result.OK = true
+		return result
+	}
+	if cmd.Action == "pull-image" {
+		if cmd.Instance != "" {
+			result.Error = "pull-image 指令不需要 instance"
+			return result
+		}
+		if cached, ok := r.metadata.CachedResult(cmd.CmdID); ok {
+			var cachedResult protocol.CommandResult
+			if json.Unmarshal(cached, &cachedResult) == nil {
+				return cachedResult
+			}
+		}
+		result.Data, result.Error = r.pullImage(ctx, cmd)
+		result.OK = result.Error == ""
+		if body, err := json.Marshal(result); err == nil {
+			if err := r.metadata.SaveResult(cmd.CmdID, body); err != nil {
+				r.logger.Printf("保存指令回执失败 cmd=%s: %v", cmd.CmdID, err)
+			}
+		}
 		return result
 	}
 	if cmd.Instance == "" {
