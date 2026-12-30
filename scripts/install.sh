@@ -9,8 +9,8 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG_SOURCE="${1:-${ROOT_DIR}/config.example.json}"
 BINARY_SOURCE="${2:-${ROOT_DIR}/starloft-server-agent}"
 MANIFEST="${3:-}"
-INSTALL_PREFIX="${INSTALL_PREFIX:-/usr/local/bin}"
-IMAGE_DIR="${IMAGE_DIR:-/var/lib/starloft-server/images}"
+INSTALL_PREFIX="${INSTALL_PREFIX:-/home/agent}"
+IMAGE_DIR="${IMAGE_DIR:-/home/images}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 
 [[ $EUID -eq 0 ]] || { echo '请使用 root 或 sudo 执行' >&2; exit 1; }
@@ -65,6 +65,7 @@ for directory in "$DISK_DIR" "$IMAGE_DIR" "$STATE_DIR"; do
     [[ "$directory" == /* && "$directory" != "/" && "$directory" != *'..'* ]] || { echo "实例路径非法: $directory" >&2; exit 1; }
     install -d -m 700 "$directory"
 done
+install -d -m 700 "$INSTALL_PREFIX"
 
 if [[ -n "$MANIFEST" ]]; then
 mapfile -t IMAGES < <(python3 - "$MANIFEST" <<'PY'
@@ -112,7 +113,7 @@ if [[ "${INSTALL_ONLY_IMAGES:-0}" == "1" ]]; then
     exit 0
 fi
 
-PENDING_FILE=/var/lib/starloft-server/network-backup/pending
+PENDING_FILE=/home/agent/network-backup/pending
 if [[ -f "$PENDING_FILE" ]]; then
     PENDING_DIR="$(cat "$PENDING_FILE")"
     echo "存在待确认的网桥配置变更（${PENDING_DIR}）：" >&2
@@ -131,14 +132,14 @@ if [[ ! -d "/sys/class/net/${BRIDGE}/bridge" ]]; then
 fi
 [[ -d "/sys/class/net/${BRIDGE}/bridge" ]] || { echo "公网网桥 ${BRIDGE} 不存在，自动创建未完成" >&2; exit 1; }
 
-install -d -m 700 /etc/starloft-server-agent
-install -m 600 "$CONFIG_TMP" /etc/starloft-server-agent/config.json
+install -d -m 700 "$INSTALL_PREFIX"
+install -m 600 "$CONFIG_TMP" "$INSTALL_PREFIX/config.json"
 if [[ -n "$MANIFEST" ]]; then
-    install -m 600 "$MANIFEST" /etc/starloft-server-agent/images.json
+    install -m 600 "$MANIFEST" "$INSTALL_PREFIX/images.json"
 fi
 install -m 755 "$BINARY_SOURCE" "${INSTALL_PREFIX}/starloft-server-agent"
 install -m 644 "${ROOT_DIR}/deploy/starloft-server-agent.service" /etc/systemd/system/starloft-server-agent.service
-"${INSTALL_PREFIX}/starloft-server-agent" -config /etc/starloft-server-agent/config.json -check
+"${INSTALL_PREFIX}/starloft-server-agent" -config "$INSTALL_PREFIX/config.json" -check
 systemctl daemon-reload
 systemctl enable --now starloft-server-agent
 systemctl restart starloft-server-agent

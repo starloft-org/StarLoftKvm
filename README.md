@@ -63,6 +63,8 @@ sudo ./scripts/install.sh ./config.json ./starloft-server-agent
 
 安装器安装依赖、配置、二进制和 systemd 服务，并保证网桥就绪；**不配置 NAT**。默认不下载母镜像，由后台镜像服务器下发拉取。Ubuntu/netplan 宿主机上若 `config.bridge` 不存在，安装器会自动创建网桥并迁移宿主机公网 IP（见下节）；其他发行版或网络管理方式仍需运维预先配置网桥。
 
+默认路径：程序与配置在 `/home/agent`（二进制 `/home/agent/starloft-server-agent`、配置 `/home/agent/config.json`、元数据与回执 `/home/agent/state`、网桥备份 `/home/agent/network-backup`），实例在 `/home/instance`，母镜像在 `/home/images`。`/home` 应是独立的数据分区；因为服务模板已设 `ProtectHome=false`，`/` 根分区仍需保留足够的系统空间（建议 20–30 GB）。
+
 ### 公网网桥（Ubuntu / netplan 自动创建）
 
 `config.bridge` 不存在时，`install.sh` 在配置与依赖准备完成后调用 `scripts/setup-bridge.py`：
@@ -81,12 +83,12 @@ sudo ./scripts/install.sh ./config.json ./starloft-server-agent
 sudo python3 scripts/setup-bridge.py --config config.json --dry-run
 sudo python3 scripts/setup-bridge.py --config config.json
 # 另开 SSH 确认可登录后执行（路径中的时间目录见脚本输出）
-sudo python3 /var/lib/starloft-server/network-backup/<时间>/rollback.py --confirm
+sudo python3 /home/agent/network-backup/<时间>/rollback.py --confirm
 # 或立即回滚（不确认则等待自动回滚）
-sudo python3 /var/lib/starloft-server/network-backup/<时间>/rollback.py --rollback /var/lib/starloft-server/network-backup/<时间>
+sudo python3 /home/agent/network-backup/<时间>/rollback.py --rollback /home/agent/network-backup/<时间>
 ```
 
-上联网卡不是唯一默认路由、网卡上有多个 IPv4、存在全局 IPv6 地址或额外非默认 IPv4 路由、`public_ip` 不在上联网卡上时会拒绝执行，以免丢失现有配置；可显式指定 `--uplink`、`--address IP/前缀`、`--gateway`、`--dns`，确认覆盖已有地址、路由或非本脚本生成的 netplan 文件时加 `--force`。原 netplan 文件、脚本副本与状态保存在 `/var/lib/starloft-server/network-backup/`；安装结束时若配置仍待确认，会再次打印确认命令。
+上联网卡不是唯一默认路由、网卡上有多个 IPv4、存在全局 IPv6 地址或额外非默认 IPv4 路由、`public_ip` 不在上联网卡上时会拒绝执行，以免丢失现有配置；可显式指定 `--uplink`、`--address IP/前缀`、`--gateway`、`--dns`，确认覆盖已有地址、路由或非本脚本生成的 netplan 文件时加 `--force`。原 netplan 文件、脚本副本与状态保存在 `/home/agent/network-backup/`；安装结束时若配置仍待确认，会再次打印确认命令。
 
 配置项：
 
@@ -188,7 +190,7 @@ Authorization: Bearer <agent_token>
 ```bash
 systemctl status starloft-server-agent
 journalctl -u starloft-server-agent -f
-/usr/local/bin/starloft-server-agent -config /etc/starloft-server-agent/config.json -check
+/home/agent/starloft-server-agent -config /home/agent/config.json -check
 # 旧方式（可选）：按 images.json 重新拉取母镜像
 # sudo ./scripts/fetch-images.sh
 ```

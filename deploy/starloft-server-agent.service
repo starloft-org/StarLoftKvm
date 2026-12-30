@@ -6,15 +6,17 @@ Requires=libvirtd.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/starloft-server-agent -config /etc/starloft-server-agent/config.json
+ExecStart=/home/agent/starloft-server-agent -config /home/agent/config.json
 Restart=always
 RestartSec=5s
 TimeoutStopSec=30s
 KillMode=process
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectHome=true
-ReadWritePaths=/var/lib/starloft-server /etc/libvirt /var/run/libvirt
+# 数据目录按部署要求放在 /home 下（/home/agent、/home/instance、/home/images），
+# 因此不能启用 ProtectHome=true，否则服务看不到这些目录。
+ProtectHome=false
+ReadWritePaths=/home/agent /home/instance /home/images /etc/libvirt /var/run/libvirt
 
 [Install]
 WantedBy=multi-user.target

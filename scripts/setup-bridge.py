@@ -3,7 +3,7 @@
 
 由 scripts/install.sh 在 config.bridge 不存在时调用，也可以单独执行。
 只写 /etc/netplan/99-starloft-bridge.yaml；变更前备份到
-/var/lib/starloft-server/network-backup/<时间>/，应用后默认 600 秒内未确认会自动回滚。
+/home/agent/network-backup/<时间>/，应用后默认 600 秒内未确认会自动回滚。
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ except ImportError:  # 仅 Linux 使用；保留导入以便在其它平台做�
 
 NETPLAN_DIR = Path("/etc/netplan")
 NETPLAN_FILE = NETPLAN_DIR / "99-starloft-bridge.yaml"
-BACKUP_ROOT = Path("/var/lib/starloft-server/network-backup")
+BACKUP_ROOT = Path("/home/agent/network-backup")
 PENDING_FILE = BACKUP_ROOT / "pending"
 LOCK_FILE = Path("/run/lock/starloft-setup-bridge.lock")
 DEFAULT_WATCHDOG = 600

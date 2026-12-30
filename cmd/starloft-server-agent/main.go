@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	configPath := flag.String("config", "/etc/starloft-server-agent/config.json", "配置文件路径")
+	configPath := flag.String("config", "/home/agent/config.json", "配置文件路径")
 	check := flag.Bool("check", false, "仅校验配置和宿主机依赖")
 	flag.Parse()
 	logger := log.New(os.Stdout, "server-agent ", log.Ldate|log.Ltime|log.LUTC)

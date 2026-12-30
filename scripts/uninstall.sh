@@ -5,5 +5,5 @@ set -Eeuo pipefail
 systemctl disable --now starloft-server-agent 2>/dev/null || true
 rm -f /etc/systemd/system/starloft-server-agent.service
 systemctl daemon-reload
-rm -f /usr/local/bin/starloft-server-agent
+rm -f /home/agent/starloft-server-agent
 printf '%s\n' 'Agent 已卸载。配置、实例、母镜像及网桥均保留。'
