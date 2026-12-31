@@ -12,15 +12,18 @@ Linux KVM/QEMU 宿主机被控端。主动通过 WSS 连接主控，使用 `virs
 - 固定公网 IP、前缀、网关、DNS、MAC 的 NoCloud network-config v2。
 - qcow2 backing file，母镜像只读复用；失败清理实例半成品，不删除母镜像。
 - 检查实例路径、镜像文件名、MAC、网关、IP 冲突及宿主机 IP 冲突。
-- `pull-image` 从镜像服务器下载母镜像到 `image_dir`，校验大小、SHA256 和 qcow2 格式后原子落盘；同名文件不覆盖。
-- systemd 托管；安装器可选沿用 `images.json` 从 GitHub HTTPS URL 下载镜像并校验。
-- Ubuntu/netplan 宿主机上，安装器可在网桥不存在时自动创建公网网桥并迁移宿主机 IPv4。
+- `pull-image` 从镜像服务器下载母镜像到 `image_dir`，校验大小、SHA256 和 qcow2 格式后原子落盘；同名文件摘要相同则复用，摘要不同则拒绝覆盖。
+- systemd 托管；安装器可选沿用 `images.json` 从 GitHub HTTPS URL 下载镜像并校验，同名冲突规则与 `pull-image` 一致（每个版本用独立文件名）。
+- `fetch-images.sh` 只更新母镜像：只检查下载与校验依赖，不安装软件包、不启用或重启服务、不改写已安装配置。
+- 安装器先检查自身启动所需工具，再安装并逐项验证其余依赖（qemu-img、libvirt、virt-install、cloud-image-utils、iputils 版 arping、python3、curl）。
+- 安装目录可由 `INSTALL_PREFIX` 指定，systemd 单元按实际路径渲染；默认安装结果与仓库模板一致。
+- Ubuntu/netplan 宿主机上，安装器在网桥缺失或不健康时创建/修复公网网桥并迁移宿主机 IPv4。
 
 ## 环境要求
 
 - x86_64 Linux；Ubuntu 22.04/24.04、Debian 12、Rocky/AlmaLinux 9。
 - BIOS 已启用 Intel VT-x/AMD-V，`/dev/kvm` 可用。
-- libvirt、QEMU、virt-install、cloud-image-utils、arping；安装器自动安装。
+- libvirt、QEMU、virt-install、cloud-image-utils、arping（必须是 iputils 实现）；安装器先装包再逐项验证。
 - 虚拟机统一使用 q35 + 传统 BIOS（SeaBIOS）启动，不需要 UEFI/OVMF；母镜像需支持 BIOS 引导。
 - 公网 Linux Bridge（默认 `br-public`）、宿主机独立公网 IP 和上联网络；Ubuntu 22.04/24.04 上安装器可自动创建网桥，其他网络管理方式需运维预先配置。
 - 区域内所有宿主机均可直接使用该区域 IP 池的公网地址和网关。
@@ -49,6 +52,14 @@ make build
 
 旧的 `images.json` + `fetch-images.sh` 方式保留作兼容：安装时显式传入第三个参数 `images.json` 才会从 GitHub HTTPS URL 下载并校验。新部署不传清单即可，镜像通过后台镜像服务器拉取。更新镜像后仅影响新实例；已有差分盘不应改变 backing file。
 
+兼容清单的下载规则（安装器与 `fetch-images.sh` 共用同一实现，行为与 `pull-image` 一致）：
+
+- 先完整解析清单并检查退出码，任一字段非法则整批失败，不会先落盘前几项；
+- 每条先校验目标文件：同名且 SHA256 相同直接复用、不重复下载；同名但摘要不同拒绝覆盖并保留原文件，不同版本必须使用独立文件名；
+- 全部条目通过校验后才下载到 `image_dir` 下的隐藏临时文件，逐项校验 SHA256、可选 `size`（字节）和 qcow2 格式，全部成功后再逐个原子改名。
+
+`fetch-images.sh` 只做镜像更新：不安装或升级软件包、不启用或重启 `starloft-server-agent`、不改写已安装的 `config.json` 与 systemd 单元，更新前后服务状态不变。
+
 母镜像制作建议：使用发行版官方 GenericCloud qcow2；通过 `virt-customize` 等可信流程安装必要组件，完成清理后关机；检查镜像内 cloud-init、SSH 和 DHCP 不会覆盖 NoCloud 的固定网络。不要把母镜像直接用于实例写入。
 
 ## 安装
@@ -61,21 +72,41 @@ sudo ./scripts/install.sh ./config.json ./starloft-server-agent
 # 如需沿用旧的 GitHub 镜像清单下载：最后再追加 ./images.json
 ```
 
-安装器安装依赖、配置、二进制和 systemd 服务，并保证网桥就绪；**不配置 NAT**。默认不下载母镜像，由后台镜像服务器下发拉取。Ubuntu/netplan 宿主机上若 `config.bridge` 不存在，安装器会自动创建网桥并迁移宿主机公网 IP（见下节）；其他发行版或网络管理方式仍需运维预先配置网桥。
+安装器安装依赖、配置、二进制和 systemd 服务，并保证网桥就绪；**不配置 NAT**。默认不下载母镜像，由后台镜像服务器下发拉取。Ubuntu/netplan 宿主机上若 `config.bridge` 不存在或不健康，安装器会自动创建/修复网桥并迁移宿主机公网 IP（见下节）；其他发行版或网络管理方式仍需运维预先配置网桥。
+
+安装顺序与检查点：
+
+1. 只用 bash/coreutils 与包管理器做启动检查，缺 `qemu-img`/`curl`/`python3` 等不会提前退出，先装包再逐项验证（`qemu-img`、`virsh`、`virt-install`、`cloud-localds`、`arping`、`python3`、`curl`、`sha256sum`、`systemctl`）。
+2. Debian/Ubuntu 安装 `iputils-arping`（不是同名的 `arping` 包），RHEL 系由 `iputils` 提供；自检 `arping -V` 输出包含 `iputils`，否则报错退出。被控端使用 iputils 的 `-D` 语义做地址冲突检测（0=空闲、1=已占用、≥2=工具错误）。
+3. 解析配置后在写入前检查旧版本数据、镜像清单与网桥，任一步失败都不会改动已有文件与已安装配置。
+
+`INSTALL_PREFIX`（默认 `/home/agent`）可指定程序与配置目录。安装器按实际安装目录与 `config` 中的 `disk_dir`/`image_dir`/`state_dir` 渲染 systemd 单元（`ExecStart`、`-config`、`ReadWritePaths` 等），使服务启动的二进制与配置同自检完全一致；默认路径下渲染结果与 `deploy/starloft-server-agent.service` 逐字节相同。
 
 默认路径：程序与配置在 `/home/agent`（二进制 `/home/agent/starloft-server-agent`、配置 `/home/agent/config.json`、元数据与回执 `/home/agent/state`、网桥备份 `/home/agent/network-backup`），实例在 `/home/instance`，母镜像在 `/home/images`。`/home` 应是独立的数据分区；因为服务模板已设 `ProtectHome=false`，`/` 根分区仍需保留足够的系统空间（建议 20–30 GB）。
 
 ### 公网网桥（Ubuntu / netplan 自动创建）
 
-`config.bridge` 不存在时，`install.sh` 在配置与依赖准备完成后调用 `scripts/setup-bridge.py`：
+`config.bridge` 不存在或不健康时，`install.sh` 在配置与依赖准备完成后调用 `scripts/setup-bridge.py`：
 
 - 自动探测唯一 IPv4 默认路由所在的上联网卡、该网卡上唯一的全局 IPv4（必须等于 `config.public_ip`）、网关、当前 DNS 和 MAC。只迁移 IPv4 与默认路由。
 - 写入 `/etc/netplan/99-starloft-bridge.yaml`：宿主机 IPv4、默认路由、DNS 迁移到网桥，原网卡作为桥端口；网桥沿用原网卡 MAC；不启用 STP。
+- 写文件前按 netplan 的多文件合并规则分析全部配置：原网卡在合并结果里仍保留地址或默认路由时，先备份并移走只描述该网卡的原配置文件（cloud-init 生成的配置同时写入 `/etc/cloud/cloud.cfg.d/99-starloft-netplan.cfg` 停用其网络渲染），无法安全停用则不写任何文件。
+- 上联网卡是 DHCP 动态地址时保留 DHCP 模式（网桥 `dhcp4: true`，不把租约地址写死）。
 - 应用前执行 `netplan generate` 检查，应用后检查网桥地址、桥端口和默认路由。
 - 应用前安排 systemd 定时器：默认 **600 秒**内未执行 `--confirm` 就自动恢复原配置；生成、应用或校验任一步失败会立即回滚。
 - 自动创建目前只支持 netplan（Ubuntu 22.04/24.04）。Debian 12、Rocky/AlmaLinux 9 等其它网络管理方式仍需运维预先配置网桥。
 
-环境变量：`STARLOFT_SETUP_BRIDGE=0` 关闭自动创建（网桥必须已存在）；`STARLOFT_BRIDGE_WATCHDOG=秒` 调整自动回滚时间（默认 600，0 关闭自动回滚）。
+网桥健康由 `setup-bridge.py --verify` 判定（只读，不改网络、不写 netplan）。安装器先校验再决定是否重配，因此回滚残留的空桥（目录存在但没有上联/地址/默认路由）不会被误判为已就绪：
+
+```bash
+sudo python3 scripts/setup-bridge.py --verify --config config.json
+# 退出码 0=已就绪、3=未就绪（stderr 给原因，安装器会重新配置）、1=环境错误（读不到 config、ip 不可用、非 Linux）
+# 加 --json 输出 {ready,bridge,reason,ports,addresses,gateways,pending,checked_at,state_file}
+```
+
+状态同时写入 `/home/agent/network-backup/bridge-state`（`STATE=ready|not-ready|rolled-back|rollback-unconfirmed`），仅用于排障，判据以退出码为准。
+
+环境变量：`STARLOFT_SETUP_BRIDGE=0` 关闭自动创建（网桥必须已存在且 `--verify` 通过）；`STARLOFT_BRIDGE_WATCHDOG=秒` 调整自动回滚时间（默认 600，0 关闭自动回滚）；`STARLOFT_DATA_MIGRATE=1` 迁移旧数据目录（见升级小节）；`STARLOFT_NETWORK_BACKUP_DIR` 覆盖网桥备份与待确认标记目录（默认 `/home/agent/network-backup`，需与 setup-bridge.py 一致）。
 
 也可以先用 `--dry-run` 查看识别结果和将写入的配置：
 
@@ -108,6 +139,25 @@ sudo python3 /home/agent/network-backup/<时间>/rollback.py --rollback /home/ag
 | `stop_timeout_seconds` | ACPI 正常关机等待时限 |
 
 配置和实例元数据含敏感信息，权限均为 0600。日志不打印 Token 或实例密码。卸载 `sudo ./scripts/uninstall.sh` 不删除实例或母镜像。
+
+### 从旧版本升级（数据在 /var/lib/starloft-server）
+
+`6cec22b` 及更早的默认数据在 `/var/lib/starloft-server/{instances,images,state}`，配置在 `/etc/starloft-server-agent/config.json`；新版默认改为 `/home/agent/state`、`/home/instance`、`/home/images`。直接用新版模板覆盖会让被控端读空的新目录，存量实例从心跳里消失。安装器因此按以下顺序处理：
+
+1. 识别既有安装：`$INSTALL_PREFIX/config.json`、`/home/agent/config.json`、`/etc/starloft-server-agent/config.json`、`/usr/local/bin/config.json`，以及旧数据目录 `/var/lib/starloft-server`。`config.image_dir` 是准，不再要求等于 `IMAGE_DIR`（只有显式设置且不一致时才报错）。
+2. 本次配置的数据目录与既有数据不同、且既有目录里有数据时，**默认沿用原数据目录**（不切换、不移动原文件），并把沿用的路径写进新安装的 `config.json`，同时打印开关说明。
+3. 需要真正迁移时加 `STARLOFT_DATA_MIGRATE=1`（目标目录必须为空）：先把清单与元数据备份到 `$INSTALL_PREFIX/data-migration/<时间>/`，再平移目录，改写实例记录里的绝对磁盘路径，最后核对并打印结果——实例号、系统盘、母镜像、指令回执数量与引用是否齐全，任一项不符立即停止并保留备份。
+4. 两处目录都有数据且不同时拒绝自动处理，需人工确认归属。
+
+升级步骤（替换二进制即可，配置与数据不动）：
+
+```bash
+sudo ./scripts/install.sh /home/agent/config.json ./starloft-server-agent   # 沿用已安装配置与数据目录
+systemctl status starloft-server-agent
+/home/agent/starloft-server-agent -config /home/agent/config.json -check
+```
+
+网桥相关注意：静态地址主机首次创建网桥时，会备份并移走只描述上联网卡的原 netplan 文件，同时停用 cloud-init 的网络渲染；此后 cloud-init 不再覆盖 netplan。DHCP 主机保留 `dhcp4: true` 由 DHCP 续租。升级后先用 `setup-bridge.py --verify` 核对上联、桥地址与默认路由，再决定是否批量部署。
 
 ## 主控协议
 
@@ -191,8 +241,15 @@ Authorization: Bearer <agent_token>
 systemctl status starloft-server-agent
 journalctl -u starloft-server-agent -f
 /home/agent/starloft-server-agent -config /home/agent/config.json -check
-# 旧方式（可选）：按 images.json 重新拉取母镜像
-# sudo ./scripts/fetch-images.sh
+# 旧方式（可选）：按 images.json 重新拉取母镜像（只更新镜像，不装包、不动服务与配置）
+# sudo ./scripts/fetch-images.sh [config.json] [images.json]
+# 自定义安装目录：INSTALL_PREFIX=/opt/starloft sudo ./scripts/fetch-images.sh
+```
+
+脚本改动可用隔离测试回归（不改本机系统路径，命令全部用 PATH 桩模拟；测试才用的 `STARLOFT_INSTALL_TESTING`、`STARLOFT_SYSTEMD_DIR`、`STARLOFT_OS_RELEASE`、`STARLOFT_SETUP_BRIDGE_SCRIPT` 等覆盖项生产不要设置）：
+
+```bash
+bash scripts/tests/install_test.sh
 ```
 
 ## 当前边界

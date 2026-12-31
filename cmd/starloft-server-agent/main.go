@@ -51,6 +51,10 @@ func preflight(cfg config.Config) error {
 			return &missingCommand{name}
 		}
 	}
+	// IP 冲突检测按 iputils-arping 的 -D 语义执行，其它实现的 arping 参数与退出码都不兼容。
+	if err := runner.CheckArpingBinary(); err != nil {
+		return err
+	}
 	for _, path := range []string{cfg.DiskDir, cfg.ImageDir, cfg.StateDir} {
 		if err := os.MkdirAll(path, 0700); err != nil {
 			return err

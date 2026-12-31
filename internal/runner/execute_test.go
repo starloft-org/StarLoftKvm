@@ -4,7 +4,7 @@ import (
 	"context"
 	"io"
 	"log"
-	"runtime"
+	"os"
 	"strings"
 	"testing"
 
@@ -18,8 +18,14 @@ func newTestRunner(t *testing.T) *Runner {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Config{DiskDir: t.TempDir(), ImageDir: t.TempDir(), MaxInstances: 10}
-	return New(cfg, metadata, log.New(io.Discard, "", 0))
+	cfg := config.Config{
+		DiskDir: t.TempDir(), ImageDir: t.TempDir(), MaxInstances: 10, Bridge: "br0",
+		PublicIP: "192.0.2.10", CreateConcurrency: 1, HeartbeatSeconds: 15, StopTimeoutSeconds: 2,
+	}
+	r := New(cfg, metadata, log.New(io.Discard, "", 0))
+	// 所有宿主机命令都用模拟实现，测试不会碰到真实 libvirt。
+	r.exec = newFakeHost().exec
+	return r
 }
 
 func TestSyncCommandWithoutInstance(t *testing.T) {
@@ -52,16 +58,19 @@ func TestMissingInstanceRejected(t *testing.T) {
 }
 
 func TestDeleteOrphanInstance(t *testing.T) {
-	// 需要 virsh 才能执行（域名不存在时 undefine 返回 Domain not found）；
-	// Windows 开发机没有 virsh，只在 Linux 上运行。
-	if runtime.GOOS != "linux" {
-		t.Skip("需要 Linux 上的 virsh")
-	}
 	r := newTestRunner(t)
-	// 虚拟机在宿主机上不存在时，delete 仍应成功并清理目录，便于主控回收实例与 IP。
+	// 元数据存在但域已被外部删除时，delete 仍应成功并清理目录，便于主控回收实例与 IP。
+	// 命令全部走模拟实现，测试使用临时目录，不会动到宿主机上的真实实例。
+	rec := managedInstance(t, r, nil, "srv-orphan", false)
 	result := r.Execute(context.Background(), protocol.Command{CmdID: "cmd-del", Action: "delete", Instance: "srv-orphan"})
 	if !result.OK {
 		t.Fatalf("删除孤儿实例应成功: %s", result.Error)
+	}
+	if _, err := r.metadata.Record("srv-orphan"); err == nil {
+		t.Fatal("孤儿实例元数据应被清理")
+	}
+	if _, err := os.Stat(rec.DiskPath); err == nil {
+		t.Fatal("孤儿实例目录应被清理")
 	}
 }
 

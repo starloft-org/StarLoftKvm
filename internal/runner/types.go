@@ -25,6 +25,8 @@ type CreateParams struct {
 	Username    string   `json:"username"`
 	Password    string   `json:"password"`
 	SkipIPCheck bool     `json:"skip_ip_check"`
+	// DomainUUID 建机时记录的 libvirt 域 UUID，删除/重装前用于核对同名域归属。
+	DomainUUID string `json:"domain_uuid,omitempty"`
 }
 
 var instancePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)

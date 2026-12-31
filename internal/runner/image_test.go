@@ -40,11 +40,19 @@ func TestValidatePullImageParams(t *testing.T) {
 func newImageTestRunner(t *testing.T) (*Runner, string) {
 	t.Helper()
 	dir := t.TempDir()
-	return &Runner{cfg: config.Config{ImageDir: dir}, logger: log.New(io.Discard, "", 0)}, dir
+	f := newFakeHost()
+	runner := &Runner{cfg: config.Config{ImageDir: dir}, logger: log.New(io.Discard, "", 0)}
+	runner.exec = f.exec
+	return runner, dir
+}
+
+// fakeQcow2 生成带 qcow2 魔数的镜像内容，用于模拟真实 qcow2 文件头。
+func fakeQcow2(payload string) []byte {
+	return append(append([]byte{}, qcow2Magic...), []byte(payload)...)
 }
 
 func TestDownloadImageVerifiesDigestAndSize(t *testing.T) {
-	body := []byte("fake qcow2 content for downloader test")
+	body := fakeQcow2("content for downloader test")
 	sum := sha256.Sum256(body)
 	sha := hex.EncodeToString(sum[:])
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -84,9 +92,10 @@ func TestDownloadImageVerifiesDigestAndSize(t *testing.T) {
 	}
 }
 
+// 20：已有镜像同样要做大小与 qcow2 格式校验。
 func TestPullImageExistingFile(t *testing.T) {
 	runner, dir := newImageTestRunner(t)
-	content := []byte("existing qcow2 placeholder")
+	content := fakeQcow2("existing qcow2 placeholder")
 	sum := sha256.Sum256(content)
 	sha := hex.EncodeToString(sum[:])
 	file := "ubuntu-24.04.qcow2"
@@ -111,4 +120,64 @@ func TestPullImageExistingFile(t *testing.T) {
 	if msg == "" || !strings.Contains(msg, "拒绝覆盖") {
 		t.Fatalf("mismatched existing file should be rejected, got data=%v msg=%q", data, msg)
 	}
+}
+
+// 20：已有镜像摘要一致但格式错误必须拒绝，不能跳过 qcow2 校验。
+func TestPullImageExistingFileRejectsBadFormat(t *testing.T) {
+	runner, dir := newImageTestRunner(t)
+	content := []byte("plain text placeholder, not a qcow2 image")
+	sum := sha256.Sum256(content)
+	file := "bad-format.qcow2"
+	if err := os.WriteFile(filepath.Join(dir, file), content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	params := PullImageParams{File: file, URL: "http://192.0.2.1/" + file, Sha256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(content))}
+
+	_, msg := runner.pullImage(context.Background(), protocol.Command{CmdID: "cmd-test-3", Action: "pull-image", Params: mustJSONBytes(params)})
+	if msg == "" || !strings.Contains(msg, "qcow2") {
+		t.Fatalf("已有镜像格式错误应被拒绝: %q", msg)
+	}
+}
+
+// 20：已有镜像与清单申报大小不一致必须拒绝。
+func TestPullImageExistingFileRejectsSizeMismatch(t *testing.T) {
+	runner, dir := newImageTestRunner(t)
+	content := fakeQcow2("size mismatch case")
+	sum := sha256.Sum256(content)
+	file := "size-mismatch.qcow2"
+	if err := os.WriteFile(filepath.Join(dir, file), content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	params := PullImageParams{File: file, URL: "http://192.0.2.1/" + file, Sha256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(content)) + 8}
+
+	_, msg := runner.pullImage(context.Background(), protocol.Command{CmdID: "cmd-test-4", Action: "pull-image", Params: mustJSONBytes(params)})
+	if msg == "" || !strings.Contains(msg, "大小") {
+		t.Fatalf("已有镜像大小不符应被拒绝: %q", msg)
+	}
+}
+
+// 20：新下载的镜像同样走 qcow2 校验，格式错误不落盘。
+func TestPullImageDownloadedFileValidatesQcow2(t *testing.T) {
+	badBody := []byte("downloaded but not qcow2")
+	badSum := sha256.Sum256(badBody)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(badBody)
+	}))
+	defer ts.Close()
+	runner, dir := newImageTestRunner(t)
+	params := PullImageParams{File: "bad-download.qcow2", URL: ts.URL + "/bad-download.qcow2", Sha256: hex.EncodeToString(badSum[:]), SizeBytes: int64(len(badBody))}
+
+	_, msg := runner.pullImage(context.Background(), protocol.Command{CmdID: "cmd-test-5", Action: "pull-image", Params: mustJSONBytes(params)})
+	if msg == "" || !strings.Contains(msg, "qcow2") {
+		t.Fatalf("格式错误的新下载镜像应被拒绝: %q", msg)
+	}
+	if _, err := os.Stat(filepath.Join(dir, params.File)); !os.IsNotExist(err) {
+		t.Fatal("校验失败的镜像不应落盘")
+	}
+}
+
+// mustJSONBytes 序列化参数，供 pull-image 指令使用。
+func mustJSONBytes(v interface{}) json.RawMessage {
+	body, _ := json.Marshal(v)
+	return body
 }

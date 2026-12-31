@@ -2,20 +2,31 @@ package protocol
 
 import "encoding/json"
 
+// 帧类型。主控与被控端共用；除 command 外，读循环收到的其他已解码帧都只视为链路存活。
+const (
+	TypeHello        = "hello"
+	TypeHeartbeat    = "heartbeat"
+	TypeHeartbeatAck = "heartbeat_ack"
+	TypeCommand      = "command"
+	TypeCmdResult    = "cmd_result"
+	TypeCmdAck       = "cmd_ack"
+)
+
 type Message struct {
 	Type    string          `json:"type"`
 	Payload json.RawMessage `json:"payload"`
 }
 
 type Hello struct {
-	AgentVersion string `json:"agent_version"`
-	Hostname     string `json:"hostname"`
-	PublicIP     string `json:"public_ip"`
-	CPUCores     int    `json:"cpu_cores"`
-	MemMB        int64  `json:"mem_mb"`
-	DiskGB       int64  `json:"disk_gb"`
-	MaxInstances int    `json:"max_instances"`
-	Hypervisor   string `json:"hypervisor"`
+	AgentVersion         string `json:"agent_version"`
+	Hostname             string `json:"hostname"`
+	PublicIP             string `json:"public_ip"`
+	CPUCores             int    `json:"cpu_cores"`
+	MemMB                int64  `json:"mem_mb"`
+	DiskGB               int64  `json:"disk_gb"`
+	MaxInstances         int    `json:"max_instances"`
+	Hypervisor           string `json:"hypervisor"`
+	HeartbeatIntervalSec int    `json:"heartbeat_interval_sec"`
 }
 
 type InstanceState struct {
@@ -32,6 +43,16 @@ type Heartbeat struct {
 	DiskTotalGB int64           `json:"disk_total_gb"`
 	DiskUsedGB  int64           `json:"disk_used_gb"`
 	Instances   []InstanceState `json:"instances"`
+}
+
+// HeartbeatAck 主控收到 heartbeat 后的确认帧。
+type HeartbeatAck struct {
+	Ts int64 `json:"ts"`
+}
+
+// CmdAck 主控收到 cmd_result 后的确认帧；被控端据此删除待确认回执。
+type CmdAck struct {
+	CmdID string `json:"cmd_id"`
 }
 
 type Command struct {

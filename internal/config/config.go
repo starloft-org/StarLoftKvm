@@ -67,8 +67,8 @@ func Load(path string) (Config, error) {
 	if c.MaxInstances <= 0 || c.MaxInstances > 10000 {
 		return Config{}, errors.New("max_instances 必须在 1-10000 之间")
 	}
-	if c.HeartbeatSeconds < 5 || c.HeartbeatSeconds > 300 {
-		return Config{}, errors.New("heartbeat_seconds 必须在 5-300 之间")
+	if c.HeartbeatSeconds < 5 || c.HeartbeatSeconds > 60 {
+		return Config{}, errors.New("heartbeat_seconds 必须在 5-60 之间")
 	}
 	if c.CreateConcurrency < 1 || c.CreateConcurrency > 8 {
 		return Config{}, errors.New("create_concurrency 必须在 1-8 之间")
@@ -79,6 +79,7 @@ func Load(path string) (Config, error) {
 	return c, nil
 }
 
+// Heartbeat 心跳发送周期。主控据此计算离线阈值 max(90s, 3*interval+30s)。
 func (c Config) Heartbeat() time.Duration { return time.Duration(c.HeartbeatSeconds) * time.Second }
 func (c Config) StopTimeout() time.Duration {
 	return time.Duration(c.StopTimeoutSeconds) * time.Second

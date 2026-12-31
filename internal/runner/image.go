@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,6 +23,8 @@ import (
 var (
 	pullImageFilePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,240}(?i:\.qcow2)$`)
 	sha256Pattern        = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// qcow2Magic 是 qcow2 文件头前 4 字节（"QFI\xfb"），与 qemu-img 的格式判定一致。
+	qcow2Magic = []byte{0x51, 0x46, 0x49, 0xfb}
 )
 
 // PullImageParams 是主控下发的 pull-image 参数。URL 指向镜像服务器，宿主机下载后必须校验
@@ -82,6 +85,10 @@ func (r *Runner) pullImage(ctx context.Context, cmd protocol.Command) (interface
 		if existingSHA != p.Sha256 {
 			return nil, "镜像已存在且 SHA256 不一致，拒绝覆盖: " + p.File
 		}
+		// 已有文件与新下载文件共用同一套大小 / qcow2 校验：摘要一致但格式错误或大小不符同样拒绝。
+		if _, err := r.verifyQcow2(ctx, dest, p.SizeBytes); err != nil {
+			return nil, "已有镜像校验失败: " + err.Error()
+		}
 		return pullImageResult(p, info.Size(), true), ""
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, "检查镜像目标失败: " + err.Error()
@@ -97,7 +104,7 @@ func (r *Runner) pullImage(ctx context.Context, cmd protocol.Command) (interface
 			_ = os.Remove(tmpName)
 		}
 	}()
-	if err := r.verifyQcow2(ctx, tmpName); err != nil {
+	if _, err := r.verifyQcow2(ctx, tmpName, p.SizeBytes); err != nil {
 		return nil, err.Error()
 	}
 	if err := os.Chmod(tmpName, 0600); err != nil {
@@ -184,19 +191,65 @@ func (r *Runner) downloadImage(ctx context.Context, p PullImageParams) (string, 
 	return tmpName, written, nil
 }
 
-func (r *Runner) verifyQcow2(ctx context.Context, path string) error {
-	out, err := run(ctx, "qemu-img", "info", "--output=json", path)
+// imageSpec 是 qemu-img info 中建机需要的字段。
+type imageSpec struct {
+	Format       string `json:"format"`
+	VirtualBytes int64  `json:"virtual-size"`
+}
+
+// imageSpecOf 读取 qemu-img info 的格式与虚拟容量。
+func (r *Runner) imageSpecOf(ctx context.Context, path string) (imageSpec, error) {
+	out, err := r.runHost(ctx, "qemu-img", "info", "--output=json", path)
 	if err != nil {
-		return fmt.Errorf("校验下载镜像失败: %w", err)
+		return imageSpec{}, err
 	}
-	var info struct {
-		Format       string `json:"format"`
-		VirtualBytes int64  `json:"virtual-size"`
+	var spec imageSpec
+	if err := json.Unmarshal([]byte(out), &spec); err != nil {
+		return imageSpec{}, errors.New("qemu-img info 输出不是有效 JSON")
 	}
-	if err := json.Unmarshal([]byte(out), &info); err != nil || info.Format != "qcow2" || info.VirtualBytes <= 0 {
-		return errors.New("下载的镜像不是有效的 qcow2 文件")
+	return spec, nil
+}
+
+// verifyQcow2 是母镜像与已下载镜像的统一校验入口：普通文件、大小与清单一致、
+// 文件头为 qcow2 魔数、qemu-img 确认为 qcow2 且虚拟容量有效。expectedSize<=0 表示不校验大小。
+func (r *Runner) verifyQcow2(ctx context.Context, path string, expectedSize int64) (imageSpec, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return imageSpec{}, fmt.Errorf("读取镜像文件: %w", err)
 	}
-	return nil
+	if !info.Mode().IsRegular() {
+		return imageSpec{}, errors.New("镜像不是普通文件")
+	}
+	if info.Size() <= 0 {
+		return imageSpec{}, errors.New("镜像文件为空")
+	}
+	if expectedSize > 0 && info.Size() != expectedSize {
+		return imageSpec{}, fmt.Errorf("镜像大小与清单不一致: 实际 %d 字节，期望 %d 字节", info.Size(), expectedSize)
+	}
+	head := make([]byte, len(qcow2Magic))
+	file, err := os.Open(path)
+	if err != nil {
+		return imageSpec{}, fmt.Errorf("读取镜像头失败: %w", err)
+	}
+	_, readErr := io.ReadFull(file, head)
+	closeErr := file.Close()
+	if readErr != nil {
+		return imageSpec{}, fmt.Errorf("读取镜像头失败: %w", readErr)
+	}
+	if closeErr != nil {
+		return imageSpec{}, fmt.Errorf("读取镜像头失败: %w", closeErr)
+	}
+	if !bytes.Equal(head, qcow2Magic) {
+		return imageSpec{}, errors.New("镜像不是有效的 qcow2 文件（文件头魔数不匹配）")
+	}
+	spec, err := r.imageSpecOf(ctx, path)
+	if err != nil {
+		return imageSpec{}, fmt.Errorf("校验镜像格式失败: %w", err)
+	}
+	if spec.Format != "qcow2" || spec.VirtualBytes <= 0 {
+		return imageSpec{}, errors.New("镜像不是有效的 qcow2 文件")
+	}
+	return spec, nil
 }
 
 func fileSHA256(path string) (string, error) {

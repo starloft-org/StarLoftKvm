@@ -34,3 +34,33 @@ func TestRejectsInvalidMasterURL(t *testing.T) {
 		t.Fatal("非 WebSocket 地址应被拒绝")
 	}
 }
+
+// 19：心跳周期只允许 5-60 秒，与主控离线阈值 max(90s, 3*interval+30s) 对齐。
+func TestHeartbeatSecondsRange(t *testing.T) {
+	cases := []struct {
+		seconds int
+		wantErr bool
+	}{
+		{seconds: 4, wantErr: true},
+		{seconds: 5, wantErr: false},
+		{seconds: 15, wantErr: false},
+		{seconds: 60, wantErr: false},
+		{seconds: 61, wantErr: true},
+	}
+	for _, item := range cases {
+		cfg := validConfig()
+		cfg.HeartbeatSeconds = item.seconds
+		path := filepath.Join(t.TempDir(), "config.json")
+		body, _ := json.Marshal(cfg)
+		if err := os.WriteFile(path, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(path)
+		if item.wantErr && err == nil {
+			t.Errorf("heartbeat_seconds=%d 应被拒绝", item.seconds)
+		}
+		if !item.wantErr && err != nil {
+			t.Errorf("heartbeat_seconds=%d 应被接受: %v", item.seconds, err)
+		}
+	}
+}

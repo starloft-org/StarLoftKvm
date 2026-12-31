@@ -12,6 +12,8 @@ import (
 	"github.com/starloft/starloft-server-agent/internal/protocol"
 )
 
+// HostStats 只采集宿主机指标，不查询实例状态：实例状态由 InstanceStates 并发采集，
+// 慢查询不会阻塞心跳上报。
 func (r *Runner) HostStats() protocol.Heartbeat {
 	var memTotal, memAvailable int64
 	if body, err := os.ReadFile("/proc/meminfo"); err == nil {
@@ -34,7 +36,6 @@ func (r *Runner) HostStats() protocol.Heartbeat {
 	return protocol.Heartbeat{
 		Timestamp: time.Now().Unix(), CPUUsage: cpuUsage(), MemTotalMB: memTotal, MemUsedMB: memTotal - memAvailable,
 		DiskTotalGB: int64(diskTotal / 1024 / 1024 / 1024), DiskUsedGB: int64((diskTotal - diskAvailable) / 1024 / 1024 / 1024),
-		Instances: r.Instances(),
 	}
 }
 

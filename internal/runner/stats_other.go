@@ -10,5 +10,5 @@ import (
 
 // HostStats 仅供本地编译测试；被控端只能部署在 Linux KVM 宿主机。
 func (r *Runner) HostStats() protocol.Heartbeat {
-	return protocol.Heartbeat{Timestamp: time.Now().Unix(), Instances: []protocol.InstanceState{}}
+	return protocol.Heartbeat{Timestamp: time.Now().Unix()}
 }
