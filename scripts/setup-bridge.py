@@ -294,7 +294,9 @@ def ip_json(args: list[str], *, check: bool = True) -> list[dict]:
 
 
 def read_link(name: str) -> Optional[dict]:
-    proc = run(["ip", "-j", "link", "show", "dev", name], check=False)
+    # 需要 -d（details）：bridge 的 linkinfo.info_kind 只在详细输出里返回，
+    # 不带 -d 时 Linux bridge 的 link_type 仍是 ether，会被误判成普通网卡。
+    proc = run(["ip", "-j", "-d", "link", "show", "dev", name], check=False)
     if proc.returncode != 0:
         return None
     try:
@@ -1310,7 +1312,7 @@ def netplan_available() -> bool:
 
 def read_network_state() -> dict:
     return {
-        "links": ip_json(["link", "show"], check=False),
+        "links": ip_json(["-d", "link", "show"], check=False),
         "addrs": ip_json(["-4", "addr", "show"], check=False),
         "default_routes": ip_json(["-4", "route", "show", "default"], check=False),
     }

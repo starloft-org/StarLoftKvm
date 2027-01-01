@@ -811,5 +811,46 @@ class MergeRulesTest(unittest.TestCase):
             self.assertEqual(ordered[1][1], run / "50-cloud-init.yaml")
 
 
+class LinkKindOutputTest(unittest.TestCase):
+    """Linux bridge 的 linkinfo.info_kind 只在 ip -d 的详细输出里，校验必须带上 -d。"""
+
+    def test_read_network_state_requests_link_details(self):
+        recorded: list[list[str]] = []
+
+        def fake_ip_json(args, check=True):
+            recorded.append(list(args))
+            if args == ["-d", "link", "show"]:
+                return [
+                    {
+                        "ifname": "br-public",
+                        "link_type": "ether",
+                        "linkinfo": {"info_kind": "bridge"},
+                    }
+                ]
+            return []
+
+        with mock.patch.object(M, "ip_json", fake_ip_json):
+            state = M.read_network_state()
+        self.assertIn(["-d", "link", "show"], recorded)
+        self.assertTrue(M._is_bridge_link(state["links"][0]))
+
+    def test_read_link_requests_details(self):
+        recorded: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            recorded.append(list(cmd))
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                '[{"ifname":"eth0","master":null,"linkinfo":{"info_kind":"ether"}}]',
+                "",
+            )
+
+        with mock.patch.object(M, "run", fake_run):
+            link = M.read_link("eth0")
+        self.assertEqual(recorded, [["ip", "-j", "-d", "link", "show", "dev", "eth0"]])
+        self.assertIsNotNone(link)
+
+
 if __name__ == "__main__":
     unittest.main()
