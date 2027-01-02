@@ -66,3 +66,66 @@ func cpuUsage() float64 {
 	}
 	return usage
 }
+
+// hostBlockDeviceSet 返回 /sys/block 下的整盘设备，排除 loop/ram/光驱/设备映射等会与底层盘重复计数的设备。
+func hostBlockDeviceSet() map[string]bool {
+	entries, err := os.ReadDir("/sys/block")
+	if err != nil {
+		return nil
+	}
+	allowed := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		skip := false
+		for _, prefix := range []string{"loop", "ram", "sr", "fd", "dm-", "md", "zram", "nbd", "rbd"} {
+			if strings.HasPrefix(name, prefix) {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			allowed[name] = true
+		}
+	}
+	return allowed
+}
+
+func readHostDiskCounters() (readBytes, writeBytes, readOps, writeOps uint64) {
+	body, err := os.ReadFile("/proc/diskstats")
+	if err != nil {
+		return 0, 0, 0, 0
+	}
+	return parseProcDiskstats(string(body), hostBlockDeviceSet())
+}
+
+func readHostNetCounters() (rxBytes, txBytes uint64) {
+	body, err := os.ReadFile("/proc/net/dev")
+	if err != nil {
+		return 0, 0
+	}
+	return parseProcNetDev(string(body))
+}
+
+// CollectHostUsage 采集宿主机 CPU、内存、磁盘 I/O 与网络速率。
+func (r *Runner) CollectHostUsage() protocol.HostUsage {
+	stats := r.HostStats()
+	readBytes, writeBytes, readOps, writeOps := readHostDiskCounters()
+	rxBytes, txBytes := readHostNetCounters()
+	cur := usageCounters{
+		at: time.Now(), diskReadBytes: readBytes, diskWriteBytes: writeBytes,
+		diskReadOps: readOps, diskWriteOps: writeOps, netRxBytes: rxBytes, netTxBytes: txBytes,
+	}
+	r.usageMu.Lock()
+	var prev *usageCounters
+	if old, ok := r.usagePrev["host"]; ok {
+		copy := old
+		prev = &copy
+	}
+	metrics := computeUsage(prev, cur, 0)
+	r.usagePrev["host"] = cur
+	r.usageMu.Unlock()
+	metrics.CPUUsage = usageRound(stats.CPUUsage)
+	metrics.MemUsedMB = stats.MemUsedMB
+	metrics.MemTotalMB = stats.MemTotalMB
+	return protocol.HostUsage{UsageMetrics: metrics}
+}

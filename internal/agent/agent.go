@@ -62,6 +62,8 @@ func (a *Agent) readTimeout() time.Duration {
 }
 
 func (a *Agent) Run(ctx context.Context) error {
+	// 用量采集独立于主控连接：断线期间仍按计划写入本地，主控访问时再按需读取。
+	go a.collectUsage(ctx)
 	backoff := backoffInitial
 	for {
 		startedAt := time.Now()
@@ -277,6 +279,26 @@ func (a *Agent) collectStates(ctx context.Context) {
 			return
 		case <-ticker.C:
 			refresh()
+		}
+	}
+}
+
+// collectUsage 在每个 5 分钟边界采集宿主机与全部实例并写入本地用量文件。
+func (a *Agent) collectUsage(ctx context.Context) {
+	for {
+		timer := time.NewTimer(runner.NextFiveMinuteDelay(time.Now()))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		now := time.Now()
+		collectCtx, cancel := context.WithTimeout(ctx, 50*time.Second)
+		err := a.runner.RecordUsage(collectCtx, now)
+		cancel()
+		if err != nil {
+			a.logger.Printf("用量采集保存失败: %v", err)
 		}
 	}
 }

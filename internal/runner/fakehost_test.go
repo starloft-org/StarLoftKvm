@@ -62,7 +62,10 @@ type fakeHost struct {
 	arpingErr     error
 	// arpingFault 按地址注入冲突检测结果，用于验证多地址逐个检测。
 	arpingFault func(ip string) error
-	imageSpec   string
+
+	// domstats 按实例返回 virsh domstats 输出，用于用量采集测试。
+	domstats  map[string]string
+	imageSpec string
 	// diskFailSuffix 让指定后缀的磁盘创建失败，用于验证多盘建机回滚。
 	diskFailSuffix string
 }
@@ -150,6 +153,20 @@ func (f *fakeHost) exec(ctx context.Context, name string, args ...string) (strin
 func (f *fakeHost) virsh(ctx context.Context, args []string) (string, error) {
 	if len(args) < 2 {
 		return "", fmt.Errorf("virsh 参数不足")
+	}
+	if args[0] == "domstats" {
+		instance := args[len(args)-1]
+		f.mu.Lock()
+		out, ok := f.domstats[instance]
+		_, exists := f.domains[instance]
+		f.mu.Unlock()
+		if !exists {
+			return "", fmt.Errorf("error: failed to get domain '%s'", instance)
+		}
+		if !ok {
+			return "", fmt.Errorf("domstats 未配置: %s", instance)
+		}
+		return out, nil
 	}
 	verb, instance := args[0], args[1]
 	f.mu.Lock()

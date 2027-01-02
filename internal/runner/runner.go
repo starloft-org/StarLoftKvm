@@ -60,6 +60,12 @@ type Runner struct {
 
 	// exec 可注入模拟宿主机命令，为空时使用 exec.go 的默认实现。
 	exec func(ctx context.Context, name string, args ...string) (string, error)
+
+	// usageMu 保护 usagePrev：定时用量采集用上一轮累计计数计算速率与 CPU 差值。
+	usageMu   sync.Mutex
+	usagePrev map[string]usageCounters
+	// usageStoreMu 串行化本地用量文件的追加与查询读取。
+	usageStoreMu sync.Mutex
 }
 
 type inflightCommand struct {
@@ -69,12 +75,13 @@ type inflightCommand struct {
 
 func New(cfg config.Config, metadata *Metadata, logger *log.Logger) *Runner {
 	return &Runner{
-		cfg:      cfg,
-		metadata: metadata,
-		logger:   logger,
-		createCh: make(chan struct{}, cfg.CreateConcurrency),
-		reserved: make(map[string]struct{}),
-		inflight: make(map[string]*inflightCommand),
+		cfg:       cfg,
+		metadata:  metadata,
+		logger:    logger,
+		createCh:  make(chan struct{}, cfg.CreateConcurrency),
+		reserved:  make(map[string]struct{}),
+		inflight:  make(map[string]*inflightCommand),
+		usagePrev: make(map[string]usageCounters),
 	}
 }
 
@@ -143,6 +150,25 @@ func (r *Runner) Execute(ctx context.Context, cmd protocol.Command) (result prot
 		}
 		result.Data, result.Error = r.pullImage(ctx, cmd)
 		result.OK = result.Error == ""
+		return result
+	}
+	if cmd.Action == protocol.ActionUsageQuery {
+		if cmd.Instance != "" {
+			result.Error = "usage-query 指令不需要 instance"
+			return result
+		}
+		var query protocol.UsageQuery
+		if err := json.Unmarshal(cmd.Params, &query); err != nil {
+			result.Error = "usage-query 参数不是有效 JSON"
+			return result
+		}
+		data, err := r.QueryUsage(ctx, query)
+		if err != nil {
+			result.Error = err.Error()
+		} else {
+			result.Data = data
+			result.OK = true
+		}
 		return result
 	}
 	if cmd.Instance == "" {

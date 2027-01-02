@@ -12,3 +12,8 @@ import (
 func (r *Runner) HostStats() protocol.Heartbeat {
 	return protocol.Heartbeat{Timestamp: time.Now().Unix()}
 }
+
+// CollectHostUsage 仅供非 Linux 本地编译；真实宿主机不运行此实现。
+func (r *Runner) CollectHostUsage() protocol.HostUsage {
+	return protocol.HostUsage{}
+}

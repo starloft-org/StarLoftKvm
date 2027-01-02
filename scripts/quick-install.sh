@@ -42,6 +42,8 @@ FILES=(
     internal/runner/stats_linux.go
     internal/runner/stats_other.go
     internal/runner/types.go
+    internal/runner/usage.go
+    internal/runner/usage_store.go
     scripts/install.sh
     scripts/setup-bridge.py
     scripts/fetch-images.sh

@@ -7,13 +7,14 @@ Linux KVM/QEMU 宿主机被控端。主动通过 WSS 连接主控，使用 `virs
 ## 已实现
 
 - WebSocket 反连、Authorization Bearer 认证、心跳、断线指数退避重连。
-- `create`、`start`、`stop`、`reboot`、`destroy`、`delete`、`status`、`sync`、`reinstall`、`pull-image`。
+- `create`、`start`、`stop`、`reboot`、`destroy`、`delete`、`status`、`sync`、`reinstall`、`pull-image`、`usage-query`。
 - 单实例串行锁、建机并发限制、本地持久化指令回执；同一 `cmd_id` 重试返回原结果。
 - 多公网 IP（1-10 个）：每个地址一张独立 virtio 网卡，NoCloud network-config v2 按 MAC 生成 ethN，仅主网卡配置默认路由与 DNS；全部地址逐个做 IP 冲突检测。
 - 多数据盘（0-10 块）：系统盘为基于母镜像的 qcow2 差分盘，数据盘为独立 qcow2 空盘（`data-1.qcow2`、`data-2.qcow2`…），全部以 virtio 盘挂载；重装、回滚、删除覆盖实例目录内全部磁盘。
 - qcow2 backing file，母镜像只读复用；失败清理实例半成品，不删除母镜像。
 - 检查实例路径、镜像文件名、MAC、网关、IP 冲突及宿主机 IP 冲突；校验系统盘与数据盘容量之和等于 `total_disk_gb`、`ips` 数量与 `ip_count` 一致、MAC/地址互不重复且 primary 恰好一个。
 - `create` 成功回执、`status` 回执与心跳实例列表携带实际交付清单 `resources`（磁盘与公网地址/MAC），供主控核对盘数、容量与地址；`pending_confirm` 回执不携带清单。
+- 本地用量历史：宿主机与全部实例都在每 5 分钟边界（每小时 0/5/10/…/55 分）采集一次 CPU、内存、磁盘 I/O 与网络。数据按天追加到 `state_dir/usage/` 下的 JSONL 文件，断线期间仍持续采集；主控查看时通过 `usage-query` 指令按时间范围读取，不在主控落库。
 - `pull-image` 携带主控签发的短期拉取令牌从镜像服务器下载母镜像到 `image_dir`，校验大小、SHA256 和 qcow2 格式后原子落盘；同名文件摘要相同则复用，摘要不同则拒绝覆盖。
 - systemd 托管；安装器可选沿用 `images.json` 从 GitHub HTTPS URL 下载镜像并校验，同名冲突规则与 `pull-image` 一致（每个版本用独立文件名）。
 - `fetch-images.sh` 只更新母镜像：只检查下载与校验依赖，不安装软件包、不启用或重启服务、不改写已安装配置。
@@ -176,7 +177,7 @@ sudo python3 /home/agent/network-backup/<时间>/rollback.py --rollback /home/ag
 | `bridge` | 公网网桥名，默认 `br-public`；Ubuntu 上不存在时会自动创建 |
 | `disk_dir` | 实例系统盘、cloud-init 目录 |
 | `image_dir` | 母镜像目录（`pull-image` 从镜像服务器下载到这里） |
-| `state_dir` | 实例元数据、指令回执 |
+| `state_dir` | 实例元数据、指令回执、本地用量历史（`usage/`） |
 | `max_instances` | 最大实例数，主控也应执行容量限制 |
 | `heartbeat_seconds` | 5–300，建议 15 |
 | `create_concurrency` | 1–8，默认 1 |
@@ -273,6 +274,8 @@ Authorization: Bearer <agent_token>
 成功回执、`status` 回执与心跳实例列表中的 `resources` 是实际交付清单：`disks` 列出 `system.qcow2`（`role=system`）与各 `data-N.qcow2`（`role=data`）及容量，`ips` 列出地址、MAC 与主地址标记。实例元数据缺失或清单不完整时心跳不带 `resources`；`pending_confirm` 回执只含 `pending_confirm` 与 `instance_no`，不伪造成功清单。
 
 其他指令均使用同一信封，参数为空对象 `{}`。`sync` 返回本 Agent 管理的全部实例；不枚举或操作宿主机上的其他 libvirt VM。`reinstall` 使用本机保存的原始镜像、规格和网络参数重建，是**不可恢复的数据清空操作**，主控需二次确认。
+
+用量查询指令（不需要 `instance`）：`action=usage-query`，`params={scope:"host"|"instance", instance_no?, from, to}`（`from/to` 为 Unix 秒）。被控端读取 `state_dir/usage/` 本地文件后返回 `data.host[]` 或 `data.instances[]`，每项含 `timestamp` 及 CPU、内存、磁盘 I/O、网络指标。宿主机文件为 `usage/host/YYYY-MM-DD.jsonl`，实例文件为 `usage/instances/<实例号>/YYYY-MM-DD.jsonl`，不自动清理。
 
 宿主机镜像拉取指令（不需要 `instance`）：
 

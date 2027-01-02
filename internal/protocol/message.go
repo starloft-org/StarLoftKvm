@@ -67,6 +67,67 @@ type Heartbeat struct {
 	Instances   []InstanceState `json:"instances"`
 }
 
+// UsageMetrics 是宿主机或单个实例一次采样的用量指标。
+// 磁盘与网络同时保留累计字节/次数（便于核对）和采样区间速率（便于展示）。
+type UsageMetrics struct {
+	CPUUsage       float64 `json:"cpu_usage"`
+	MemUsedMB      int64   `json:"mem_used_mb"`
+	MemTotalMB     int64   `json:"mem_total_mb"`
+	DiskReadBytes  int64   `json:"disk_read_bytes"`
+	DiskWriteBytes int64   `json:"disk_write_bytes"`
+	DiskReadOps    int64   `json:"disk_read_ops"`
+	DiskWriteOps   int64   `json:"disk_write_ops"`
+	DiskReadBps    float64 `json:"disk_read_bps"`
+	DiskWriteBps   float64 `json:"disk_write_bps"`
+	DiskReadIops   float64 `json:"disk_read_iops"`
+	DiskWriteIops  float64 `json:"disk_write_iops"`
+	NetRxBytes     int64   `json:"net_rx_bytes"`
+	NetTxBytes     int64   `json:"net_tx_bytes"`
+	NetRxBps       float64 `json:"net_rx_bps"`
+	NetTxBps       float64 `json:"net_tx_bps"`
+}
+
+// HostUsage 是宿主机级用量采样。
+type HostUsage struct {
+	UsageMetrics
+}
+
+// InstanceUsage 是单个实例的用量采样。
+type InstanceUsage struct {
+	InstanceNo string `json:"instance_no"`
+	UsageMetrics
+}
+
+// ActionUsageQuery 是主控按需读取被控端本地用量历史的指令。
+const ActionUsageQuery = "usage-query"
+
+// UsageQuery 是主控查询本地用量历史的参数；scope=host 或 instance，from/to 为 Unix 秒。
+type UsageQuery struct {
+	Scope      string `json:"scope"`
+	InstanceNo string `json:"instance_no,omitempty"`
+	From       int64  `json:"from"`
+	To         int64  `json:"to"`
+}
+
+// StoredHostUsage 是被控端本地保存的一条宿主机用量。
+type StoredHostUsage struct {
+	Timestamp int64 `json:"timestamp"`
+	UsageMetrics
+}
+
+// StoredInstanceUsage 是被控端本地保存的一条实例用量。
+type StoredInstanceUsage struct {
+	Timestamp  int64  `json:"timestamp"`
+	InstanceNo string `json:"instance_no"`
+	UsageMetrics
+}
+
+// UsageQueryResult 是 usage-query 指令的回执数据。
+type UsageQueryResult struct {
+	Host      []StoredHostUsage     `json:"host,omitempty"`
+	Instances []StoredInstanceUsage `json:"instances,omitempty"`
+}
+
 // HeartbeatAck 主控收到 heartbeat 后的确认帧。
 type HeartbeatAck struct {
 	Ts int64 `json:"ts"`
