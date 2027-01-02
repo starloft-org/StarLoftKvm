@@ -89,7 +89,7 @@ curl -fsSL https://raw.githubusercontent.com/starloft-org/StarLoftKvm/main/scrip
 curl -fsSL https://raw.githubusercontent.com/starloft-org/StarLoftKvm/main/scripts/quick-install.sh | sudo bash -s -- --reconfigure
 ```
 
-可选环境变量：`STARLOFT_KVM_REF`（默认 `main`，可填 tag/commit）、`STARLOFT_KVM_DIR`（默认 `/root/StarLoftKvm`）、`STARLOFT_GO_VERSION`（默认 `1.26.0`）、`STARLOFT_GOPROXY`、`STARLOFT_CDN_BASE`。引导脚本需要宿主机能访问 GitHub（jsDelivr 仅作兜底）与 Go 下载源。
+可选环境变量：`STARLOFT_KVM_REF`（默认 `main`，可填 tag/commit）、`STARLOFT_KVM_VERSION`（写入 `hello.agent_version` 的版本号，默认 `1.2.0`）、`STARLOFT_KVM_DIR`（默认 `/root/StarLoftKvm`）、`STARLOFT_GO_VERSION`（默认 `1.26.0`）、`STARLOFT_GOPROXY`、`STARLOFT_CDN_BASE`。引导脚本需要宿主机能访问 GitHub（jsDelivr 仅作兜底）与 Go 下载源。
 
 ### 仓库内安装（已 clone 并 make build）
 
@@ -216,7 +216,7 @@ Authorization: Bearer <agent_token>
 一帧一个 JSON。Agent 上线发送：
 
 ```json
-{"type":"hello","payload":{"agent_version":"1.0.0","hostname":"kvm-01","public_ip":"192.0.2.10","cpu_cores":32,"mem_mb":0,"disk_gb":0,"max_instances":50,"hypervisor":"KVM/QEMU (libvirt/virsh)"}}
+{"type":"hello","payload":{"agent_version":"1.2.0","hostname":"kvm-01","public_ip":"192.0.2.10","cpu_cores":32,"mem_mb":0,"disk_gb":0,"max_instances":50,"hypervisor":"KVM/QEMU (libvirt/virsh)"}}
 ```
 
 `mem_mb` 待主控对接时可从 Agent 心跳补充；目前心跳包含实际 `mem_used_mb`、`disk_used_gb`、`cpu_usage` 和实例列表。

@@ -7,6 +7,7 @@
 #
 # 可选环境变量：
 #   STARLOFT_KVM_REF      源码版本（默认 main，可填 tag 或 commit）
+#   STARLOFT_KVM_VERSION  写入被控端 hello 的版本号（默认 1.2.0）
 #   STARLOFT_KVM_DIR      源码与二进制目录（默认 /root/StarLoftKvm；已有 config.json 不会被覆盖）
 #   STARLOFT_GO_VERSION   需要安装的 Go 版本（默认 1.26.0）
 #   STARLOFT_GOPROXY      Go 模块代理（默认 https://goproxy.cn,direct）
@@ -16,6 +17,7 @@ set -Eeuo pipefail
 
 REPO="starloft-org/StarLoftKvm"
 REF="${STARLOFT_KVM_REF:-main}"
+KVM_VERSION="${STARLOFT_KVM_VERSION:-1.2.0}"
 WORK_DIR="${STARLOFT_KVM_DIR:-/root/StarLoftKvm}"
 GO_VERSION="${STARLOFT_GO_VERSION:-1.26.0}"
 GO_SHA256="aac1b08a0fb0c4e0a7c1555beb7b59180b05dfc5a3d62e40e9de90cd42f88235" # go1.26.0.linux-amd64.tar.gz
@@ -29,6 +31,7 @@ FILES=(
     cmd/starloft-server-agent/main.go
     internal/agent/agent.go
     internal/agent/hostname.go
+    internal/buildinfo/version.go
     internal/config/config.go
     internal/protocol/message.go
     internal/runner/arping.go
@@ -176,7 +179,8 @@ note "编译被控端（GOPROXY=${GOPROXY_VALUE}）..."
 cd "$WORK_DIR"
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local \
     GOPROXY="$GOPROXY_VALUE" GOSUMDB="$GOSUMDB_VALUE" \
-    go build -trimpath -ldflags="-s -w" -o starloft-server-agent ./cmd/starloft-server-agent
+    go build -trimpath -ldflags="-s -w -X github.com/starloft/starloft-server-agent/internal/buildinfo.Version=${KVM_VERSION}" \
+    -o starloft-server-agent ./cmd/starloft-server-agent
 chmod +x "$WORK_DIR/scripts/"*.sh
 note '编译完成，进入安装程序'
 

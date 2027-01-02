@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/net/websocket"
 
+	"github.com/starloft/starloft-server-agent/internal/buildinfo"
 	"github.com/starloft/starloft-server-agent/internal/config"
 	"github.com/starloft/starloft-server-agent/internal/protocol"
 	"github.com/starloft/starloft-server-agent/internal/runner"
@@ -122,7 +123,7 @@ func (a *Agent) connect(ctx context.Context) (bool, error) {
 	hostname, _ := osHostname()
 	stats := a.runner.HostStats()
 	hello := protocol.Hello{
-		AgentVersion: "1.0.0", Hostname: hostname, PublicIP: a.cfg.PublicIP,
+		AgentVersion: buildinfo.Version, Hostname: hostname, PublicIP: a.cfg.PublicIP,
 		CPUCores: runtime.NumCPU(), MemMB: stats.MemTotalMB, DiskGB: stats.DiskTotalGB,
 		MaxInstances: a.cfg.MaxInstances, Hypervisor: "KVM/QEMU (libvirt/virsh)",
 		HeartbeatIntervalSec: a.cfg.HeartbeatSeconds,

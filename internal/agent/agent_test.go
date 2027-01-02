@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/net/websocket"
 
+	"github.com/starloft/starloft-server-agent/internal/buildinfo"
 	"github.com/starloft/starloft-server-agent/internal/config"
 	"github.com/starloft/starloft-server-agent/internal/protocol"
 	"github.com/starloft/starloft-server-agent/internal/runner"
@@ -81,6 +82,9 @@ func TestHelloCarriesHeartbeatInterval(t *testing.T) {
 	case hello := <-helloCh:
 		if hello.HeartbeatIntervalSec != 17 {
 			t.Fatalf("hello.heartbeat_interval_sec = %d，期望 17", hello.HeartbeatIntervalSec)
+		}
+		if hello.AgentVersion != buildinfo.Version || hello.AgentVersion == "1.0.0" {
+			t.Fatalf("hello.agent_version = %q，期望当前构建版本 %q", hello.AgentVersion, buildinfo.Version)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("未收到 hello 帧")
