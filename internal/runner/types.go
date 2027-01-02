@@ -53,14 +53,15 @@ type CreateParams struct {
 	DomainUUID string `json:"domain_uuid,omitempty"`
 }
 
-var instancePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
+// 允许纯数字实例号（主控新格式），同时兼容历史 srv 开头实例号。
+var instancePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
 var hostnamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$`)
 
 // Validate 校验建机参数并把多盘、多地址归一为后续建盘与组网唯一使用的来源：
 // 主地址排在 ips 首位，顶层 public_ip/mac_address/prefix_length/gateway/dns 取自主地址。
 func (p *CreateParams) Validate(hostPublicIP string) error {
 	if !instancePattern.MatchString(p.InstanceNo) {
-		return errors.New("instance_no 格式无效：须以小写字母开头，仅包含小写字母、数字、连字符，最长48字符")
+		return errors.New("instance_no 格式无效：须以小写字母或数字开头，仅包含小写字母、数字、连字符，最长48字符")
 	}
 	if p.Hostname == "" {
 		p.Hostname = p.InstanceNo

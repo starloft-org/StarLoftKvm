@@ -26,6 +26,18 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestValidateAllowsNumericInstanceNo(t *testing.T) {
+	p := params()
+	p.InstanceNo = "1767348199123456"
+	p.Hostname = ""
+	if err := p.Validate("192.0.2.10"); err != nil {
+		t.Fatal(err)
+	}
+	if p.Hostname != p.InstanceNo {
+		t.Fatalf("hostname = %q, want instance_no %q", p.Hostname, p.InstanceNo)
+	}
+}
+
 func TestCloudInit(t *testing.T) {
 	p := params()
 	nc := networkConfig(p)

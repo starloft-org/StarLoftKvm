@@ -1,5 +1,5 @@
 BINARY := starloft-server-agent
-VERSION ?= 1.2.0
+VERSION ?= 1.3.0
 VERSION_PKG := github.com/starloft/starloft-server-agent/internal/buildinfo
 
 .PHONY: build test vet clean

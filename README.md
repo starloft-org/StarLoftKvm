@@ -89,7 +89,7 @@ curl -fsSL https://raw.githubusercontent.com/starloft-org/StarLoftKvm/main/scrip
 curl -fsSL https://raw.githubusercontent.com/starloft-org/StarLoftKvm/main/scripts/quick-install.sh | sudo bash -s -- --reconfigure
 ```
 
-可选环境变量：`STARLOFT_KVM_REF`（默认 `main`，可填 tag/commit）、`STARLOFT_KVM_VERSION`（写入 `hello.agent_version` 的版本号，默认 `1.2.0`）、`STARLOFT_KVM_DIR`（默认 `/root/StarLoftKvm`）、`STARLOFT_GO_VERSION`（默认 `1.26.0`）、`STARLOFT_GOPROXY`、`STARLOFT_CDN_BASE`。引导脚本需要宿主机能访问 GitHub（jsDelivr 仅作兜底）与 Go 下载源。
+可选环境变量：`STARLOFT_KVM_REF`（默认 `main`，可填 tag/commit）、`STARLOFT_KVM_VERSION`（写入 `hello.agent_version` 的版本号，默认 `1.3.0`）、`STARLOFT_KVM_DIR`（默认 `/root/StarLoftKvm`）、`STARLOFT_GO_VERSION`（默认 `1.26.0`）、`STARLOFT_GOPROXY`、`STARLOFT_CDN_BASE`。引导脚本需要宿主机能访问 GitHub（jsDelivr 仅作兜底）与 Go 下载源。
 
 ### 仓库内安装（已 clone 并 make build）
 
@@ -216,7 +216,7 @@ Authorization: Bearer <agent_token>
 一帧一个 JSON。Agent 上线发送：
 
 ```json
-{"type":"hello","payload":{"agent_version":"1.2.0","hostname":"kvm-01","public_ip":"192.0.2.10","cpu_cores":32,"mem_mb":0,"disk_gb":0,"max_instances":50,"hypervisor":"KVM/QEMU (libvirt/virsh)"}}
+{"type":"hello","payload":{"agent_version":"1.3.0","hostname":"kvm-01","public_ip":"192.0.2.10","cpu_cores":32,"mem_mb":0,"disk_gb":0,"max_instances":50,"hypervisor":"KVM/QEMU (libvirt/virsh)"}}
 ```
 
 `mem_mb` 待主控对接时可从 Agent 心跳补充；目前心跳包含实际 `mem_used_mb`、`disk_used_gb`、`cpu_usage` 和实例列表。
@@ -229,7 +229,7 @@ Authorization: Bearer <agent_token>
   "payload": {
     "cmd_id": "cmd-unique-001",
     "action": "create",
-    "instance": "srv202612050001",
+    "instance": "1767348199123456",
     "params": {
       "hostname": "example-vm",
       "vcpu": 2,
@@ -256,7 +256,7 @@ Authorization: Bearer <agent_token>
 }
 ```
 
-`instance` 是 libvirt domain 名：以小写字母开头，仅小写字母、数字、连字符，最长 48 字符。`bridge` 可以省略，Agent 使用本机配置；若传入则必须匹配。建机默认 `arping -D` 在公网网桥检测 IP 冲突；机房禁止此检测时，主控需显式传 `skip_ip_check=true`，此时必须由交换机/IPAM 防重复分配。
+`instance` 是 libvirt domain 名：以小写字母或数字开头，仅小写字母、数字、连字符，最长 48 字符；主控新实例号为 16 位纯数字，历史 `srv...` 实例号继续兼容。`bridge` 可以省略，Agent 使用本机配置；若传入则必须匹配。建机默认 `arping -D` 在公网网桥检测 IP 冲突；机房禁止此检测时，主控需显式传 `skip_ip_check=true`，此时必须由交换机/IPAM 防重复分配。
 
 多盘与多地址约定：
 
@@ -268,7 +268,7 @@ Authorization: Bearer <agent_token>
 回执：
 
 ```json
-{"type":"cmd_result","payload":{"cmd_id":"cmd-unique-001","action":"create","ok":true,"data":{"instance_no":"srv202612050001","state":"running","public_ip":"203.0.113.20","mac_address":"52:54:00:12:34:56","resources":{"disks":[{"name":"system.qcow2","role":"system","size_gb":40},{"name":"data-1.qcow2","role":"data","size_gb":60}],"ips":[{"ip":"203.0.113.20","mac_address":"52:54:00:12:34:56","primary":true},{"ip":"203.0.113.21","mac_address":"52:54:00:12:34:57","primary":false}]}}}}
+{"type":"cmd_result","payload":{"cmd_id":"cmd-unique-001","action":"create","ok":true,"data":{"instance_no":"1767348199123456","state":"running","public_ip":"203.0.113.20","mac_address":"52:54:00:12:34:56","resources":{"disks":[{"name":"system.qcow2","role":"system","size_gb":40},{"name":"data-1.qcow2","role":"data","size_gb":60}],"ips":[{"ip":"203.0.113.20","mac_address":"52:54:00:12:34:56","primary":true},{"ip":"203.0.113.21","mac_address":"52:54:00:12:34:57","primary":false}]}}}}
 ```
 
 成功回执、`status` 回执与心跳实例列表中的 `resources` 是实际交付清单：`disks` 列出 `system.qcow2`（`role=system`）与各 `data-N.qcow2`（`role=data`）及容量，`ips` 列出地址、MAC 与主地址标记。实例元数据缺失或清单不完整时心跳不带 `resources`；`pending_confirm` 回执只含 `pending_confirm` 与 `instance_no`，不伪造成功清单。
