@@ -2,8 +2,8 @@
 # StarLoft KVM 被控端在线一键安装：下载源码 → 必要时安装 Go → 编译 → 进入交互式安装。
 #
 # 用法（root，或 sudo）：
-#   curl -fsSL https://cdn.jsdelivr.net/gh/starloft-org/StarLoftKvm@main/scripts/quick-install.sh | sudo bash
-#   curl -fsSL https://cdn.jsdelivr.net/gh/starloft-org/StarLoftKvm@main/scripts/quick-install.sh | sudo bash -s -- --reconfigure
+#   curl -fsSL https://raw.githubusercontent.com/starloft-org/StarLoftKvm/main/scripts/quick-install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/starloft-org/StarLoftKvm/main/scripts/quick-install.sh | sudo bash -s -- --reconfigure
 #
 # 可选环境变量：
 #   STARLOFT_KVM_REF      源码版本（默认 main，可填 tag 或 commit）
@@ -11,7 +11,7 @@
 #   STARLOFT_GO_VERSION   需要安装的 Go 版本（默认 1.26.0）
 #   STARLOFT_GOPROXY      Go 模块代理（默认 https://goproxy.cn,direct）
 #   STARLOFT_GOSUMDB      Go 校验数据库（默认 sum.golang.google.cn）
-#   STARLOFT_CDN_BASE     覆盖源码下载基址（默认 jsDelivr）
+#   STARLOFT_CDN_BASE     覆盖逐文件下载基址（默认优先直连 GitHub 归档）
 set -Eeuo pipefail
 
 REPO="starloft-org/StarLoftKvm"
@@ -61,12 +61,14 @@ SRC_DIR="$TMP_DIR/src"
 mkdir -p "$SRC_DIR"
 
 # ---------------------------------------------------------------------------
-# 1. 下载源码（jsDelivr 逐文件，失败后尝试 GitHub 归档）
+# 1. 下载源码（默认优先直连 GitHub 归档；失败后直连 raw 逐文件，再尝试 jsDelivr）
 # ---------------------------------------------------------------------------
-if [[ -n "${STARLOFT_CDN_BASE:-}" ]]; then
-    CDN_BASES=("${STARLOFT_CDN_BASE%/}")
+CUSTOM_CDN_BASE="${STARLOFT_CDN_BASE:-}"
+if [[ -n "$CUSTOM_CDN_BASE" ]]; then
+    CDN_BASES=("${CUSTOM_CDN_BASE%/}")
 else
     CDN_BASES=(
+        "https://raw.githubusercontent.com/${REPO}/${REF}"
         "https://cdn.jsdelivr.net/gh/${REPO}@${REF}"
         "https://fastly.jsdelivr.net/gh/${REPO}@${REF}"
         "https://gcore.jsdelivr.net/gh/${REPO}@${REF}"
@@ -74,25 +76,38 @@ else
 fi
 
 downloaded=0
-for base in "${CDN_BASES[@]}"; do
-    note "下载源码: $base"
-    ok=1
-    for f in "${FILES[@]}"; do
-        mkdir -p "$SRC_DIR/$(dirname -- "$f")"
-        if ! curl -fsSL --connect-timeout 15 --max-time 120 --retry 2 --retry-delay 2 -o "$SRC_DIR/$f" "$base/$f"; then
-            ok=0
-            break
-        fi
-    done
-    if [[ "$ok" == 1 ]]; then
+if [[ -z "$CUSTOM_CDN_BASE" ]]; then
+    note "下载源码: GitHub 归档 https://codeload.github.com/${REPO}/tar.gz/${REF}"
+    if curl -fsSL --connect-timeout 15 --max-time 600 --retry 2 --retry-delay 2 -o "$TMP_DIR/repo.tar.gz" \
+        "https://codeload.github.com/${REPO}/tar.gz/${REF}" \
+        && tar -xzf "$TMP_DIR/repo.tar.gz" -C "$SRC_DIR" --strip-components=1; then
         downloaded=1
-        break
+    else
+        note 'GitHub 归档下载失败，尝试逐文件下载'
     fi
-    note '该下载源不可用，尝试下一个'
-done
+fi
 
 if [[ "$downloaded" != 1 ]]; then
-    note 'jsDelivr 不可用，尝试 GitHub 源码归档...'
+    for base in "${CDN_BASES[@]}"; do
+        note "下载源码: $base"
+        ok=1
+        for f in "${FILES[@]}"; do
+            mkdir -p "$SRC_DIR/$(dirname -- "$f")"
+            if ! curl -fsSL --connect-timeout 15 --max-time 120 --retry 2 --retry-delay 2 -o "$SRC_DIR/$f" "$base/$f"; then
+                ok=0
+                break
+            fi
+        done
+        if [[ "$ok" == 1 ]]; then
+            downloaded=1
+            break
+        fi
+        note '该下载源不可用，尝试下一个'
+    done
+fi
+
+if [[ "$downloaded" != 1 && -n "$CUSTOM_CDN_BASE" ]]; then
+    note '自定义下载源不可用，尝试 GitHub 源码归档...'
     if curl -fsSL --connect-timeout 15 --max-time 600 -o "$TMP_DIR/repo.tar.gz" \
         "https://codeload.github.com/${REPO}/tar.gz/${REF}" \
         && tar -xzf "$TMP_DIR/repo.tar.gz" -C "$SRC_DIR" --strip-components=1; then

@@ -70,12 +70,12 @@ make build
 在宿主机以 root 执行（或 `curl ... | sudo bash`）：
 
 ```bash
-curl -fsSL https://cdn.jsdelivr.net/gh/starloft-org/StarLoftKvm@main/scripts/quick-install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/starloft-org/StarLoftKvm/main/scripts/quick-install.sh | sudo bash
 ```
 
 引导脚本 `scripts/quick-install.sh` 会自动完成：
 
-1. 下载源码到 `/root/StarLoftKvm`（jsDelivr 逐文件，失败时尝试 GitHub 归档；已有 `config.json` 不会被覆盖）；
+1. 下载源码到 `/root/StarLoftKvm`（优先直连 GitHub 归档；失败后直连 raw 逐文件，再尝试 jsDelivr 兜底；已有 `config.json` 不会被覆盖）；
 2. 检测 Go 版本，缺少 Go 1.26+ 时下载官方 Go 1.26.0（校验 SHA256）并安装；
 3. 编译 `starloft-server-agent`；
 4. 调用 `scripts/install.sh` 进入交互式安装（输入 host_code、Agent Token、公网 IP 等，见下文）。
@@ -83,10 +83,10 @@ curl -fsSL https://cdn.jsdelivr.net/gh/starloft-org/StarLoftKvm@main/scripts/qui
 再次运行同一命令即升级（沿用 `/home/agent/config.json`）。重新输入参数：
 
 ```bash
-curl -fsSL https://cdn.jsdelivr.net/gh/starloft-org/StarLoftKvm@main/scripts/quick-install.sh | sudo bash -s -- --reconfigure
+curl -fsSL https://raw.githubusercontent.com/starloft-org/StarLoftKvm/main/scripts/quick-install.sh | sudo bash -s -- --reconfigure
 ```
 
-可选环境变量：`STARLOFT_KVM_REF`（默认 `main`，可填 tag/commit）、`STARLOFT_KVM_DIR`（默认 `/root/StarLoftKvm`）、`STARLOFT_GO_VERSION`（默认 `1.26.0`）、`STARLOFT_GOPROXY`、`STARLOFT_CDN_BASE`。引导脚本需要宿主机能访问 jsDelivr/GitHub 与 Go 下载源。
+可选环境变量：`STARLOFT_KVM_REF`（默认 `main`，可填 tag/commit）、`STARLOFT_KVM_DIR`（默认 `/root/StarLoftKvm`）、`STARLOFT_GO_VERSION`（默认 `1.26.0`）、`STARLOFT_GOPROXY`、`STARLOFT_CDN_BASE`。引导脚本需要宿主机能访问 GitHub（jsDelivr 仅作兜底）与 Go 下载源。
 
 ### 仓库内安装（已 clone 并 make build）
 
