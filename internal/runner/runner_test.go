@@ -28,11 +28,19 @@ func TestValidate(t *testing.T) {
 
 func TestCloudInit(t *testing.T) {
 	p := params()
-	if !strings.Contains(networkConfig(p), `"203.0.113.20/24"`) || !strings.Contains(networkConfig(p), `"203.0.113.1"`) {
+	nc := networkConfig(p)
+	if !strings.Contains(nc, `"203.0.113.20/24"`) || !strings.Contains(nc, `"203.0.113.1"`) {
 		t.Fatal("cloud-init 必须配置实例自己的固定公网 IP 和网关")
 	}
-	if strings.Contains(userData(p), "password: "+p.Password) || !strings.Contains(userData(p), `password: "`+p.Password+`"`) {
+	if !strings.Contains(nc, "to: 0.0.0.0/0") {
+		t.Fatal("默认路由目标必须使用旧版 cloud-init 也能识别的 0.0.0.0/0")
+	}
+	ud := userData(p)
+	if strings.Contains(ud, "password: "+p.Password) || !strings.Contains(ud, `password: "`+p.Password+`"`) {
 		t.Fatal("密码必须经过 YAML 双引号转义")
+	}
+	if !strings.Contains(ud, `list: "root:test-password\n"`) {
+		t.Fatal("必须同时写入旧版 cloud-init 支持的 chpasswd.list（Debian 10/11 等）")
 	}
 }
 
