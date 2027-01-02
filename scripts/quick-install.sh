@@ -37,6 +37,7 @@ FILES=(
     internal/runner/image.go
     internal/runner/instances.go
     internal/runner/metadata.go
+    internal/runner/resources.go
     internal/runner/runner.go
     internal/runner/stats_linux.go
     internal/runner/stats_other.go

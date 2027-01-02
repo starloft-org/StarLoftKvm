@@ -9,9 +9,11 @@ Linux KVM/QEMU 宿主机被控端。主动通过 WSS 连接主控，使用 `virs
 - WebSocket 反连、Authorization Bearer 认证、心跳、断线指数退避重连。
 - `create`、`start`、`stop`、`reboot`、`destroy`、`delete`、`status`、`sync`、`reinstall`、`pull-image`。
 - 单实例串行锁、建机并发限制、本地持久化指令回执；同一 `cmd_id` 重试返回原结果。
-- 固定公网 IP、前缀、网关、DNS、MAC 的 NoCloud network-config v2。
+- 多公网 IP（1-10 个）：每个地址一张独立 virtio 网卡，NoCloud network-config v2 按 MAC 生成 ethN，仅主网卡配置默认路由与 DNS；全部地址逐个做 IP 冲突检测。
+- 多数据盘（0-10 块）：系统盘为基于母镜像的 qcow2 差分盘，数据盘为独立 qcow2 空盘（`data-1.qcow2`、`data-2.qcow2`…），全部以 virtio 盘挂载；重装、回滚、删除覆盖实例目录内全部磁盘。
 - qcow2 backing file，母镜像只读复用；失败清理实例半成品，不删除母镜像。
-- 检查实例路径、镜像文件名、MAC、网关、IP 冲突及宿主机 IP 冲突。
+- 检查实例路径、镜像文件名、MAC、网关、IP 冲突及宿主机 IP 冲突；校验系统盘与数据盘容量之和等于 `total_disk_gb`、`ips` 数量与 `ip_count` 一致、MAC/地址互不重复且 primary 恰好一个。
+- `create` 成功回执、`status` 回执与心跳实例列表携带实际交付清单 `resources`（磁盘与公网地址/MAC），供主控核对盘数、容量与地址；`pending_confirm` 回执不携带清单。
 - `pull-image` 携带主控签发的短期拉取令牌从镜像服务器下载母镜像到 `image_dir`，校验大小、SHA256 和 qcow2 格式后原子落盘；同名文件摘要相同则复用，摘要不同则拒绝覆盖。
 - systemd 托管；安装器可选沿用 `images.json` 从 GitHub HTTPS URL 下载镜像并校验，同名冲突规则与 `pull-image` 一致（每个版本用独立文件名）。
 - `fetch-images.sh` 只更新母镜像：只检查下载与校验依赖，不安装软件包、不启用或重启服务、不改写已安装配置。
@@ -232,6 +234,13 @@ Authorization: Bearer <agent_token>
       "vcpu": 2,
       "mem_mb": 2048,
       "disk_gb": 40,
+      "total_disk_gb": 100,
+      "data_disks": [60],
+      "ip_count": 2,
+      "ips": [
+        {"ip": "203.0.113.20", "prefix_length": 24, "gateway": "203.0.113.1", "dns": ["223.5.5.5", "1.1.1.1"], "mac_address": "52:54:00:12:34:56", "primary": true},
+        {"ip": "203.0.113.21", "prefix_length": 24, "gateway": "203.0.113.1", "dns": ["223.5.5.5", "1.1.1.1"], "mac_address": "52:54:00:12:34:57", "primary": false}
+      ],
       "image_path": "ubuntu-24.04.qcow2",
       "public_ip": "203.0.113.20",
       "prefix_length": 24,
@@ -248,11 +257,20 @@ Authorization: Bearer <agent_token>
 
 `instance` 是 libvirt domain 名：以小写字母开头，仅小写字母、数字、连字符，最长 48 字符。`bridge` 可以省略，Agent 使用本机配置；若传入则必须匹配。建机默认 `arping -D` 在公网网桥检测 IP 冲突；机房禁止此检测时，主控需显式传 `skip_ip_check=true`，此时必须由交换机/IPAM 防重复分配。
 
+多盘与多地址约定：
+
+- `disk_gb` 是系统盘容量；`data_disks` 是数据盘容量列表（GB，最多 10 块，每块 > 0）；`total_disk_gb` 提供时必须等于系统盘与全部数据盘容量之和，未提供时由被控端按盘清单求和。
+- `ips` 是公网地址清单（1-10 个）：每项含 `ip`、`prefix_length`、`gateway`、`dns`、`mac_address`、`primary`，`primary` 恰好一个。主地址归一后固定排第一作为 eth0；`ip_count` 提供时必须等于 `ips` 数量。
+- 顶层 `public_ip`、`mac_address` 必须与 `ips` 中 `primary` 的主地址一致，不一致直接拒绝建机；`prefix_length`、`gateway`、`dns` 以主地址为准归一。
+- 兼容旧请求：不传 `ips` 时由顶层主地址合成 1 个地址；不传 `data_disks`/`total_disk_gb` 时按旧单系统盘行为处理。
+
 回执：
 
 ```json
-{"type":"cmd_result","payload":{"cmd_id":"cmd-unique-001","action":"create","ok":true,"data":{"instance_no":"srv202612050001","state":"running","public_ip":"203.0.113.20","mac_address":"52:54:00:12:34:56"}}}
+{"type":"cmd_result","payload":{"cmd_id":"cmd-unique-001","action":"create","ok":true,"data":{"instance_no":"srv202612050001","state":"running","public_ip":"203.0.113.20","mac_address":"52:54:00:12:34:56","resources":{"disks":[{"name":"system.qcow2","role":"system","size_gb":40},{"name":"data-1.qcow2","role":"data","size_gb":60}],"ips":[{"ip":"203.0.113.20","mac_address":"52:54:00:12:34:56","primary":true},{"ip":"203.0.113.21","mac_address":"52:54:00:12:34:57","primary":false}]}}}}
 ```
+
+成功回执、`status` 回执与心跳实例列表中的 `resources` 是实际交付清单：`disks` 列出 `system.qcow2`（`role=system`）与各 `data-N.qcow2`（`role=data`）及容量，`ips` 列出地址、MAC 与主地址标记。实例元数据缺失或清单不完整时心跳不带 `resources`；`pending_confirm` 回执只含 `pending_confirm` 与 `instance_no`，不伪造成功清单。
 
 其他指令均使用同一信封，参数为空对象 `{}`。`sync` 返回本 Agent 管理的全部实例；不枚举或操作宿主机上的其他 libvirt VM。`reinstall` 使用本机保存的原始镜像、规格和网络参数重建，是**不可恢复的数据清空操作**，主控需二次确认。
 
@@ -298,6 +316,6 @@ bash scripts/tests/install_test.sh
 
 - 需要主控按新 endpoint 实现服务；不能直接使用现有 `/api/v1/agent/ws` 的 CD Host 模型。
 - 不保证 cloud-init 完成 SSH 启动；`create` 成功表示 VM 已创建并启动。主控后续可增加 guest-agent 在线探测。
-- 未实现动态 CPU/内存调整、数据盘、带宽限速、VNC、快照、迁移、Windows 和直接重置密码。
+- 未实现动态 CPU/内存调整、带宽限速、VNC、快照、迁移、Windows 和直接重置密码。
 - 删除/reinstall 会物理清理对应实例目录；IP 是否重新可售由主控在收到成功回执后决定。
 - 已在本机通过 Go 单测、vet 和 Linux amd64 编译。仍需在真实 KVM 宿主机、目标网段和镜像服务器上执行集成验收。

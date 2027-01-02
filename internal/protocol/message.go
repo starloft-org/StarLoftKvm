@@ -33,6 +33,28 @@ type InstanceState struct {
 	InstanceNo string `json:"instance_no"`
 	State      string `json:"state"`
 	PublicIP   string `json:"public_ip,omitempty"`
+	// Resources 是由实例元数据推导的实际交付清单；没有清单的历史实例不带该字段。
+	Resources *DeliveredResources `json:"resources,omitempty"`
+}
+
+// DeliveredDisk 是实例实际创建的一块磁盘。
+type DeliveredDisk struct {
+	Name   string `json:"name"`
+	Role   string `json:"role"`
+	SizeGB int64  `json:"size_gb"`
+}
+
+// DeliveredIP 是实例实际配置的一个公网地址与网卡 MAC。
+type DeliveredIP struct {
+	IP         string `json:"ip"`
+	MACAddress string `json:"mac_address"`
+	Primary    bool   `json:"primary"`
+}
+
+// DeliveredResources 是 create 成功回执、status 回执与心跳共用的实际交付清单。
+type DeliveredResources struct {
+	Disks []DeliveredDisk `json:"disks"`
+	IPs   []DeliveredIP   `json:"ips"`
 }
 
 type Heartbeat struct {

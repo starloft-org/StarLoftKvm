@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 )
 
@@ -27,21 +28,30 @@ func metaData(p CreateParams) string {
 	return "instance-id: " + quote(p.InstanceNo) + "\nlocal-hostname: " + quote(p.Hostname) + "\n"
 }
 
+// networkConfig 按 MAC 为每个公网地址生成一张网卡（eth0、eth1…）；
+// 仅主网卡配置默认路由与 DNS，其余网卡只配置地址。
 func networkConfig(p CreateParams) string {
 	var b strings.Builder
-	b.WriteString("version: 2\nethernets:\n  eth0:\n    match:\n      macaddress: ")
-	b.WriteString(quote(strings.ToLower(p.MACAddress)))
-	b.WriteString("\n    set-name: eth0\n    addresses: [")
-	b.WriteString(quote(p.CIDR()))
-	b.WriteString("]\n    routes:\n      - to: 0.0.0.0/0\n        via: ")
-	b.WriteString(quote(p.Gateway))
-	b.WriteString("\n    nameservers:\n      addresses: [")
-	for i, dns := range p.DNS {
-		if i > 0 {
-			b.WriteString(", ")
+	b.WriteString("version: 2\nethernets:\n")
+	for i, item := range p.ipList() {
+		name := "eth" + strconv.Itoa(i)
+		b.WriteString("  " + name + ":\n    match:\n      macaddress: ")
+		b.WriteString(quote(strings.ToLower(item.MACAddress)))
+		b.WriteString("\n    set-name: " + name + "\n    addresses: [")
+		b.WriteString(quote(item.CIDR()))
+		b.WriteString("]\n")
+		if item.Primary || i == 0 {
+			b.WriteString("    routes:\n      - to: 0.0.0.0/0\n        via: ")
+			b.WriteString(quote(item.Gateway))
+			b.WriteString("\n    nameservers:\n      addresses: [")
+			for j, dns := range item.DNS {
+				if j > 0 {
+					b.WriteString(", ")
+				}
+				b.WriteString(quote(dns))
+			}
+			b.WriteString("]\n")
 		}
-		b.WriteString(quote(dns))
 	}
-	b.WriteString("]\n")
 	return b.String()
 }

@@ -25,6 +25,7 @@ type fakeDomain struct {
 	uuid    string
 	running bool
 	disks   []string
+	macs    []string
 }
 
 // fakeHost 用内存状态模拟 virsh / virt-install / qemu-img，使建机、删除、重装流程
@@ -59,7 +60,11 @@ type fakeHost struct {
 
 	arpingVersion string
 	arpingErr     error
-	imageSpec     string
+	// arpingFault 按地址注入冲突检测结果，用于验证多地址逐个检测。
+	arpingFault func(ip string) error
+	imageSpec   string
+	// diskFailSuffix 让指定后缀的磁盘创建失败，用于验证多盘建机回滚。
+	diskFailSuffix string
 }
 
 func newFakeHost() *fakeHost {
@@ -100,6 +105,19 @@ func (f *fakeHost) called(prefix string) int {
 	return count
 }
 
+// callsWith 返回以 prefix 开头的宿主机命令完整调用串，供断言指令参数。
+func (f *fakeHost) callsWith(prefix string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, call := range f.calls {
+		if strings.HasPrefix(call, prefix) {
+			out = append(out, call)
+		}
+	}
+	return out
+}
+
 func (f *fakeHost) exec(ctx context.Context, name string, args ...string) (string, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
@@ -116,6 +134,13 @@ func (f *fakeHost) exec(ctx context.Context, name string, args ...string) (strin
 	case "arping":
 		if len(args) > 0 && args[0] == "-V" {
 			return f.arpingVersion, nil
+		}
+		if f.arpingFault != nil {
+			ip := ""
+			if len(args) > 0 {
+				ip = args[len(args)-1]
+			}
+			return "", f.arpingFault(ip)
 		}
 		return "", f.arpingErr
 	}
@@ -237,6 +262,7 @@ func (f *fakeHost) virtInstall(args []string) (string, error) {
 	}
 	var name string
 	var disks []string
+	var macs []string
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--name":
@@ -251,13 +277,21 @@ func (f *fakeHost) virtInstall(args []string) (string, error) {
 					}
 				}
 			}
+		case "--network":
+			if i+1 < len(args) {
+				for _, field := range strings.Split(args[i+1], ",") {
+					if strings.HasPrefix(field, "mac=") {
+						macs = append(macs, strings.TrimPrefix(field, "mac="))
+					}
+				}
+			}
 		}
 	}
 	if name == "" {
 		return "", fmt.Errorf("virt-install 缺少 --name")
 	}
 	f.mu.Lock()
-	f.domains[name] = &fakeDomain{uuid: "uuid-" + name, running: f.importStarts, disks: disks}
+	f.domains[name] = &fakeDomain{uuid: "uuid-" + name, running: f.importStarts, disks: disks, macs: macs}
 	f.mu.Unlock()
 	return "", nil
 }
@@ -275,6 +309,9 @@ func (f *fakeHost) qemuImg(args []string) (string, error) {
 		}
 		// qemu-img create ... <磁盘路径> <容量>
 		disk := args[len(args)-2]
+		if f.diskFailSuffix != "" && strings.HasSuffix(disk, f.diskFailSuffix) {
+			return "", fmt.Errorf("qemu-img create 失败: %s", disk)
+		}
 		if err := os.WriteFile(disk, append(append([]byte{}, qcow2Magic...), []byte("diff")...), 0600); err != nil {
 			return "", err
 		}

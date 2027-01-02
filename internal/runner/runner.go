@@ -283,8 +283,11 @@ func (r *Runner) create(ctx context.Context, cmd protocol.Command) (interface{},
 		return nil, "所选系统盘小于母镜像的虚拟磁盘容量"
 	}
 	if !p.SkipIPCheck {
-		if err := r.checkIPAvailable(ctx, p.PublicIP); err != nil {
-			return nil, err.Error()
+		// 全部公网地址都要通过冲突检测，不能只检查主地址。
+		for _, item := range p.IPs {
+			if err := r.checkIPAvailable(ctx, item.IP); err != nil {
+				return nil, err.Error()
+			}
 		}
 	}
 	// 本次独占的新目录：所有检查通过后才创建，回滚只清理它。
@@ -366,6 +369,13 @@ func (r *Runner) buildDisk(ctx context.Context, p CreateParams, imagePath, dir s
 	if _, err := r.runHost(ctx, "qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", imagePath, disk, strconv.FormatInt(p.DiskGB, 10)+"G"); err != nil {
 		return errors.New("创建系统盘: " + err.Error())
 	}
+	// 数据盘是独立空盘，不挂母镜像；文件名固定，重装与删除按实例目录整体覆盖。
+	for i, size := range p.DataDisks {
+		name := dataDiskName(i + 1)
+		if _, err := r.runHost(ctx, "qemu-img", "create", "-f", "qcow2", filepath.Join(dir, name), strconv.FormatInt(size, 10)+"G"); err != nil {
+			return fmt.Errorf("创建数据盘 %s: %w", name, err)
+		}
+	}
 	return nil
 }
 
@@ -374,10 +384,16 @@ func (r *Runner) define(ctx context.Context, p CreateParams, dir string) error {
 		"--connect", "qemu:///system", "--name", p.InstanceNo, "--memory", strconv.FormatInt(p.MemMB, 10),
 		"--vcpus", strconv.Itoa(p.VCPU), "--cpu", "host-model", "--machine", "q35", "--import",
 		"--disk", "path=" + filepath.Join(dir, instanceDiskName) + ",format=qcow2,bus=virtio",
-		"--disk", "path=" + filepath.Join(dir, cloudInitISOName) + ",device=cdrom,bus=sata,readonly=on",
-		"--network", "bridge=" + p.Bridge + ",model=virtio,mac=" + p.MACAddress,
-		"--graphics", "none", "--noautoconsole", "--boot", "hd",
 	}
+	for i := range p.DataDisks {
+		args = append(args, "--disk", "path="+filepath.Join(dir, dataDiskName(i+1))+",format=qcow2,bus=virtio")
+	}
+	args = append(args, "--disk", "path="+filepath.Join(dir, cloudInitISOName)+",device=cdrom,bus=sata,readonly=on")
+	// 每个公网地址一张独立 virtio 网卡，主地址在前对应 eth0。
+	for _, item := range p.ipList() {
+		args = append(args, "--network", "bridge="+p.Bridge+",model=virtio,mac="+item.MACAddress)
+	}
+	args = append(args, "--graphics", "none", "--noautoconsole", "--boot", "hd")
 	if _, err := r.runHost(ctx, "virt-install", args...); err != nil {
 		return fmt.Errorf("定义虚拟机: %w", err)
 	}
@@ -846,6 +862,9 @@ func (r *Runner) statusData(_ context.Context, instance, state string) interface
 	if p, err := r.metadata.Instance(instance); err == nil {
 		data["public_ip"] = p.PublicIP
 		data["mac_address"] = p.MACAddress
+		if resources := resourcesForParams(p); resources != nil {
+			data["resources"] = resources
+		}
 	}
 	return data
 }
@@ -960,7 +979,10 @@ func (r *Runner) collectStates(ctx context.Context, records []InstanceRecord, ti
 			if !exists {
 				return
 			}
-			slots[i] = &protocol.InstanceState{InstanceNo: rec.InstanceNo, State: state, PublicIP: rec.Params.PublicIP}
+			slots[i] = &protocol.InstanceState{
+				InstanceNo: rec.InstanceNo, State: state, PublicIP: rec.Params.PublicIP,
+				Resources: resourcesForParams(rec.Params),
+			}
 		}(i, rec)
 	}
 	wg.Wait()
@@ -1051,26 +1073,50 @@ func mergeCreateParams(old, override CreateParams) CreateParams {
 	if override.DiskGB > 0 {
 		old.DiskGB = override.DiskGB
 	}
+	if override.DataDisks != nil {
+		old.DataDisks = append([]int64(nil), override.DataDisks...)
+	}
+	if override.TotalDiskGB > 0 {
+		old.TotalDiskGB = override.TotalDiskGB
+	} else if override.DiskGB > 0 || override.DataDisks != nil {
+		// 容量清单变化但未给出总容量时按新清单重新求和，由 Validate 校验。
+		old.TotalDiskGB = 0
+	}
 	if override.ImagePath != "" {
 		old.ImagePath = override.ImagePath
 	}
 	if override.Bridge != "" {
 		old.Bridge = override.Bridge
 	}
-	if override.PublicIP != "" {
+	if override.IPs != nil {
+		// 显式地址清单以 ips 为准，顶层地址字段随之整体替换，由 Validate 归一。
+		old.IPs = append([]IPConfig(nil), override.IPs...)
 		old.PublicIP = override.PublicIP
-	}
-	if override.PrefixLen > 0 {
 		old.PrefixLen = override.PrefixLen
-	}
-	if override.Gateway != "" {
 		old.Gateway = override.Gateway
-	}
-	if len(override.DNS) > 0 {
-		old.DNS = override.DNS
-	}
-	if override.MACAddress != "" {
+		old.DNS = append([]string(nil), override.DNS...)
 		old.MACAddress = override.MACAddress
+		old.IPCount = override.IPCount
+	} else {
+		if override.PublicIP != "" {
+			old.PublicIP = override.PublicIP
+		}
+		if override.PrefixLen > 0 {
+			old.PrefixLen = override.PrefixLen
+		}
+		if override.Gateway != "" {
+			old.Gateway = override.Gateway
+		}
+		if len(override.DNS) > 0 {
+			old.DNS = append([]string(nil), override.DNS...)
+		}
+		if override.MACAddress != "" {
+			old.MACAddress = override.MACAddress
+		}
+		if override.IPCount > 0 {
+			old.IPCount = override.IPCount
+		}
+		syncPrimaryIPFromTop(&old)
 	}
 	if override.Username != "" {
 		old.Username = override.Username
@@ -1080,4 +1126,29 @@ func mergeCreateParams(old, override CreateParams) CreateParams {
 	}
 	old.SkipIPCheck = old.SkipIPCheck || override.SkipIPCheck
 	return old
+}
+
+// syncPrimaryIPFromTop 把顶层主地址字段同步回已保存的主地址条目，保证重装时主地址只有一个来源。
+func syncPrimaryIPFromTop(p *CreateParams) {
+	for i := range p.IPs {
+		if !p.IPs[i].Primary {
+			continue
+		}
+		if p.PublicIP != "" {
+			p.IPs[i].IP = p.PublicIP
+		}
+		if p.PrefixLen > 0 {
+			p.IPs[i].PrefixLen = p.PrefixLen
+		}
+		if p.Gateway != "" {
+			p.IPs[i].Gateway = p.Gateway
+		}
+		if len(p.DNS) > 0 {
+			p.IPs[i].DNS = append([]string(nil), p.DNS...)
+		}
+		if p.MACAddress != "" {
+			p.IPs[i].MACAddress = p.MACAddress
+		}
+		return
+	}
 }

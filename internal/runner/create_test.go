@@ -252,6 +252,9 @@ func TestCreateStatusQueryFailureReturnsPendingConfirm(t *testing.T) {
 	if !ok || data["pending_confirm"] != true || data["instance_no"] != p.InstanceNo {
 		t.Fatalf("回执应带 pending_confirm 与实例号: %#v", result.Data)
 	}
+	if _, hasResources := data["resources"]; hasResources {
+		t.Fatalf("待确认回执不能伪造资源清单: %#v", data)
+	}
 	if f.called("virsh destroy") != 0 || f.called("virsh undefine") != 0 {
 		t.Fatal("待确认状态不能回滚")
 	}
