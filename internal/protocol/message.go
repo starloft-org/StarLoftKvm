@@ -107,6 +107,7 @@ type UsageQuery struct {
 	InstanceNo string `json:"instance_no,omitempty"`
 	From       int64  `json:"from"`
 	To         int64  `json:"to"`
+	Live       bool   `json:"live,omitempty"`
 }
 
 // StoredHostUsage 是被控端本地保存的一条宿主机用量。

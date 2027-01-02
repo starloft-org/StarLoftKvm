@@ -3,6 +3,8 @@ package runner
 import (
 	"context"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -185,5 +187,37 @@ func TestCollectInstanceUsagesAndLocalStorageQuery(t *testing.T) {
 	}
 	if _, err := r.QueryUsage(context.Background(), protocol.UsageQuery{Scope: "instance", InstanceNo: "srv-missing"}); err == nil {
 		t.Fatal("missing instance usage query must be rejected")
+	}
+}
+
+func TestLiveUsageQueryDoesNotWriteHistory(t *testing.T) {
+	f := newFakeHost()
+	r, metadata := newFakeRunner(t, f, nil)
+	rec := managedInstance(t, r, f, "srv-live", true)
+	rec.Params.VCPU = 2
+	rec.Params.MemMB = 2048
+	if err := metadata.SaveRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	f.domstats = map[string]string{"srv-live": `Domain: 'srv-live'
+  cpu.time=1000000000
+  balloon.current=1048576
+  balloon.maximum=2097152
+  balloon.rss=524288
+  block.0.rd.bytes=100
+  block.0.wr.bytes=200
+  net.0.rx.bytes=300
+  net.0.tx.bytes=400
+`}
+	hostResult, err := r.QueryUsage(context.Background(), protocol.UsageQuery{Scope: "host", Live: true})
+	if err != nil || len(hostResult.Host) != 1 || hostResult.Host[0].Timestamp == 0 {
+		t.Fatalf("live host usage = %+v err=%v", hostResult, err)
+	}
+	instResult, err := r.QueryUsage(context.Background(), protocol.UsageQuery{Scope: "instance", InstanceNo: "srv-live", Live: true})
+	if err != nil || len(instResult.Instances) != 1 || instResult.Instances[0].MemUsedMB != 512 {
+		t.Fatalf("live instance usage = %+v err=%v", instResult, err)
+	}
+	if _, err := os.Stat(filepath.Join(r.usageRoot(), "host")); !os.IsNotExist(err) {
+		t.Fatalf("live query must not create history files: %v", err)
 	}
 }

@@ -106,6 +106,33 @@ func (r *Runner) RecordUsage(ctx context.Context, now time.Time) error {
 // QueryUsage 按时间范围读取本地用量历史，供主控按需查询。
 func (r *Runner) QueryUsage(ctx context.Context, q protocol.UsageQuery) (protocol.UsageQueryResult, error) {
 	now := time.Now()
+	if q.Live {
+		switch strings.ToLower(strings.TrimSpace(q.Scope)) {
+		case "host":
+			host := r.CollectHostUsage()
+			return protocol.UsageQueryResult{Host: []protocol.StoredHostUsage{{
+				Timestamp: now.Unix(), UsageMetrics: host.UsageMetrics,
+			}}}, nil
+		case "instance":
+			instanceNo := strings.TrimSpace(q.InstanceNo)
+			if !instancePattern.MatchString(instanceNo) {
+				return protocol.UsageQueryResult{}, errors.New("实例编号无效")
+			}
+			rec, err := r.metadata.Record(instanceNo)
+			if err != nil {
+				return protocol.UsageQueryResult{}, errors.New("实例不存在或已删除")
+			}
+			item, ok := r.collectInstanceUsage(ctx, rec)
+			if !ok {
+				return protocol.UsageQueryResult{}, errors.New("采集实例实时用量失败")
+			}
+			return protocol.UsageQueryResult{Instances: []protocol.StoredInstanceUsage{{
+				Timestamp: now.Unix(), InstanceNo: item.InstanceNo, UsageMetrics: item.UsageMetrics,
+			}}}, nil
+		default:
+			return protocol.UsageQueryResult{}, errors.New("实时用量查询范围无效，仅支持 host 或 instance")
+		}
+	}
 	to := q.To
 	if to <= 0 {
 		to = now.Unix()

@@ -275,7 +275,7 @@ Authorization: Bearer <agent_token>
 
 其他指令均使用同一信封，参数为空对象 `{}`。`sync` 返回本 Agent 管理的全部实例；不枚举或操作宿主机上的其他 libvirt VM。`reinstall` 使用本机保存的原始镜像、规格和网络参数重建，是**不可恢复的数据清空操作**，主控需二次确认。
 
-用量查询指令（不需要 `instance`）：`action=usage-query`，`params={scope:"host"|"instance", instance_no?, from, to}`（`from/to` 为 Unix 秒）。被控端读取 `state_dir/usage/` 本地文件后返回 `data.host[]` 或 `data.instances[]`，每项含 `timestamp` 及 CPU、内存、磁盘 I/O、网络指标。宿主机文件为 `usage/host/YYYY-MM-DD.jsonl`，实例文件为 `usage/instances/<实例号>/YYYY-MM-DD.jsonl`，不自动清理。
+用量查询指令（不需要 `instance`）：`action=usage-query`，`params={scope:"host"|"instance", instance_no?, from, to, live?}`（`from/to` 为 Unix 秒）。`live=true` 时直接采集当前指标返回一条、不读写历史文件；否则读取 `state_dir/usage/` 本地文件后返回 `data.host[]` 或 `data.instances[]`，每项含 `timestamp` 及 CPU、内存、磁盘 I/O、网络指标。宿主机文件为 `usage/host/YYYY-MM-DD.jsonl`，实例文件为 `usage/instances/<实例号>/YYYY-MM-DD.jsonl`，不自动清理。
 
 宿主机镜像拉取指令（不需要 `instance`）：
 
