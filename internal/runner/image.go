@@ -34,6 +34,7 @@ type PullImageParams struct {
 	URL       string `json:"url"`
 	Sha256    string `json:"sha256"`
 	SizeBytes int64  `json:"size_bytes"`
+	Token     string `json:"token"`
 }
 
 func validatePullImageParams(p *PullImageParams) error {
@@ -51,6 +52,9 @@ func validatePullImageParams(p *PullImageParams) error {
 	if p.SizeBytes <= 0 {
 		return errors.New("size_bytes 必须大于 0")
 	}
+	if strings.TrimSpace(p.Token) == "" {
+		return errors.New("token 不能为空")
+	}
 	return nil
 }
 
@@ -64,6 +68,7 @@ func (r *Runner) pullImage(ctx context.Context, cmd protocol.Command) (interface
 	p.File = strings.TrimSpace(p.File)
 	p.URL = strings.TrimSpace(p.URL)
 	p.Sha256 = strings.ToLower(strings.TrimSpace(p.Sha256))
+	p.Token = strings.TrimSpace(p.Token)
 	if err := validatePullImageParams(&p); err != nil {
 		return nil, err.Error()
 	}
@@ -137,6 +142,9 @@ func (r *Runner) downloadImage(ctx context.Context, p PullImageParams) (string, 
 	}
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("User-Agent", "starloft-server-agent")
+	if p.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.Token)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", 0, fmt.Errorf("下载镜像失败: %w", err)

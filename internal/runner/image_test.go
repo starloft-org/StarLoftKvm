@@ -19,16 +19,17 @@ import (
 )
 
 func TestValidatePullImageParams(t *testing.T) {
-	valid := PullImageParams{File: "ubuntu-24.04.qcow2", URL: "https://img.example.com/images/ubuntu-24.04.qcow2", Sha256: strings.Repeat("a", 64), SizeBytes: 10}
+	valid := PullImageParams{File: "ubuntu-24.04.qcow2", URL: "https://img.example.com/images/ubuntu-24.04.qcow2", Sha256: strings.Repeat("a", 64), SizeBytes: 10, Token: "pull-token"}
 	if err := validatePullImageParams(&valid); err != nil {
 		t.Fatalf("valid params rejected: %v", err)
 	}
 	cases := []PullImageParams{
-		{File: "../ubuntu.qcow2", URL: valid.URL, Sha256: valid.Sha256, SizeBytes: 1},
-		{File: "ubuntu.qcow2", URL: "ftp://img.example.com/a.qcow2", Sha256: valid.Sha256, SizeBytes: 1},
-		{File: "ubuntu.qcow2", URL: valid.URL, Sha256: "xyz", SizeBytes: 1},
-		{File: "ubuntu.qcow2", URL: valid.URL, Sha256: valid.Sha256, SizeBytes: 0},
-		{File: "ubuntu.img", URL: valid.URL, Sha256: valid.Sha256, SizeBytes: 1},
+		{File: "../ubuntu.qcow2", URL: valid.URL, Sha256: valid.Sha256, SizeBytes: 1, Token: valid.Token},
+		{File: "ubuntu.qcow2", URL: "ftp://img.example.com/a.qcow2", Sha256: valid.Sha256, SizeBytes: 1, Token: valid.Token},
+		{File: "ubuntu.qcow2", URL: valid.URL, Sha256: "xyz", SizeBytes: 1, Token: valid.Token},
+		{File: "ubuntu.qcow2", URL: valid.URL, Sha256: valid.Sha256, SizeBytes: 0, Token: valid.Token},
+		{File: "ubuntu.img", URL: valid.URL, Sha256: valid.Sha256, SizeBytes: 1, Token: valid.Token},
+		{File: "ubuntu.qcow2", URL: valid.URL, Sha256: valid.Sha256, SizeBytes: 1},
 	}
 	for i := range cases {
 		if err := validatePullImageParams(&cases[i]); err == nil {
@@ -55,20 +56,25 @@ func TestDownloadImageVerifiesDigestAndSize(t *testing.T) {
 	body := fakeQcow2("content for downloader test")
 	sum := sha256.Sum256(body)
 	sha := hex.EncodeToString(sum[:])
+	var gotAuth string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/octet-stream")
 		_, _ = w.Write(body)
 	}))
 	defer ts.Close()
 	runner, dir := newImageTestRunner(t)
 
-	params := PullImageParams{File: "test.qcow2", URL: ts.URL + "/test.qcow2", Sha256: sha, SizeBytes: int64(len(body))}
+	params := PullImageParams{File: "test.qcow2", URL: ts.URL + "/test.qcow2", Sha256: sha, SizeBytes: int64(len(body)), Token: "pull-token"}
 	tmpName, written, err := runner.downloadImage(context.Background(), params)
 	if err != nil {
 		t.Fatalf("downloadImage: %v", err)
 	}
 	if written != int64(len(body)) {
 		t.Fatalf("written = %d, want %d", written, len(body))
+	}
+	if gotAuth != "Bearer pull-token" {
+		t.Fatalf("Authorization = %q, want Bearer pull-token", gotAuth)
 	}
 	got, err := os.ReadFile(tmpName)
 	if err != nil || string(got) != string(body) {
@@ -102,7 +108,7 @@ func TestPullImageExistingFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, file), content, 0600); err != nil {
 		t.Fatal(err)
 	}
-	params := PullImageParams{File: file, URL: "http://192.0.2.1/" + file, Sha256: sha, SizeBytes: int64(len(content))}
+	params := PullImageParams{File: file, URL: "http://192.0.2.1/" + file, Sha256: sha, SizeBytes: int64(len(content)), Token: "pull-token"}
 	raw, _ := json.Marshal(params)
 	cmd := protocol.Command{CmdID: "cmd-test-1", Action: "pull-image", Params: raw}
 	data, msg := runner.pullImage(context.Background(), cmd)
@@ -131,7 +137,7 @@ func TestPullImageExistingFileRejectsBadFormat(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, file), content, 0600); err != nil {
 		t.Fatal(err)
 	}
-	params := PullImageParams{File: file, URL: "http://192.0.2.1/" + file, Sha256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(content))}
+	params := PullImageParams{File: file, URL: "http://192.0.2.1/" + file, Sha256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(content)), Token: "pull-token"}
 
 	_, msg := runner.pullImage(context.Background(), protocol.Command{CmdID: "cmd-test-3", Action: "pull-image", Params: mustJSONBytes(params)})
 	if msg == "" || !strings.Contains(msg, "qcow2") {
@@ -148,7 +154,7 @@ func TestPullImageExistingFileRejectsSizeMismatch(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, file), content, 0600); err != nil {
 		t.Fatal(err)
 	}
-	params := PullImageParams{File: file, URL: "http://192.0.2.1/" + file, Sha256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(content)) + 8}
+	params := PullImageParams{File: file, URL: "http://192.0.2.1/" + file, Sha256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(content)) + 8, Token: "pull-token"}
 
 	_, msg := runner.pullImage(context.Background(), protocol.Command{CmdID: "cmd-test-4", Action: "pull-image", Params: mustJSONBytes(params)})
 	if msg == "" || !strings.Contains(msg, "大小") {
@@ -165,7 +171,7 @@ func TestPullImageDownloadedFileValidatesQcow2(t *testing.T) {
 	}))
 	defer ts.Close()
 	runner, dir := newImageTestRunner(t)
-	params := PullImageParams{File: "bad-download.qcow2", URL: ts.URL + "/bad-download.qcow2", Sha256: hex.EncodeToString(badSum[:]), SizeBytes: int64(len(badBody))}
+	params := PullImageParams{File: "bad-download.qcow2", URL: ts.URL + "/bad-download.qcow2", Sha256: hex.EncodeToString(badSum[:]), SizeBytes: int64(len(badBody)), Token: "pull-token"}
 
 	_, msg := runner.pullImage(context.Background(), protocol.Command{CmdID: "cmd-test-5", Action: "pull-image", Params: mustJSONBytes(params)})
 	if msg == "" || !strings.Contains(msg, "qcow2") {

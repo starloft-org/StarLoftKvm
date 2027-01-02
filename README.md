@@ -12,7 +12,7 @@ Linux KVM/QEMU 宿主机被控端。主动通过 WSS 连接主控，使用 `virs
 - 固定公网 IP、前缀、网关、DNS、MAC 的 NoCloud network-config v2。
 - qcow2 backing file，母镜像只读复用；失败清理实例半成品，不删除母镜像。
 - 检查实例路径、镜像文件名、MAC、网关、IP 冲突及宿主机 IP 冲突。
-- `pull-image` 从镜像服务器下载母镜像到 `image_dir`，校验大小、SHA256 和 qcow2 格式后原子落盘；同名文件摘要相同则复用，摘要不同则拒绝覆盖。
+- `pull-image` 携带主控签发的短期拉取令牌从镜像服务器下载母镜像到 `image_dir`，校验大小、SHA256 和 qcow2 格式后原子落盘；同名文件摘要相同则复用，摘要不同则拒绝覆盖。
 - systemd 托管；安装器可选沿用 `images.json` 从 GitHub HTTPS URL 下载镜像并校验，同名冲突规则与 `pull-image` 一致（每个版本用独立文件名）。
 - `fetch-images.sh` 只更新母镜像：只检查下载与校验依赖，不安装软件包、不启用或重启服务、不改写已安装配置。
 - 安装器先检查自身启动所需工具，再安装并逐项验证其余依赖（qemu-img、libvirt、virt-install、cloud-image-utils、iputils 版 arping、python3、curl）。
@@ -46,7 +46,8 @@ make build
 母镜像为 qcow2，由独立的 StarLoft 镜像服务器（`starloft-image-server`）托管。主控后台「镜像管理」把新 qcow2 上传到镜像服务器后：
 
 - 在宿主机详情页「镜像」逐个点击拉取，或在镜像页勾选镜像后批量同步宿主机；
-- 主控下发 `pull-image` 指令，宿主机从镜像服务器下载到 `config.image_dir`，校验 `size_bytes`、`sha256` 和 qcow2 格式，成功后才原子替换到最终文件名；
+- 主控下发 `pull-image` 指令（参数含 `token`，为主控签发的短期拉取令牌），宿主机下载时以 `Authorization: Bearer <token>` 请求镜像服务器；镜像服务器验签通过才返回文件。宿主机随后校验 `size_bytes`、`sha256` 和 qcow2 格式，成功后才原子替换到最终文件名；
+- 拉取令牌由主控与镜像服务器共享的管理 Token 签名，绑定镜像文件名与宿主机 ID，默认 2 小时有效；令牌缺失、过期、文件名不匹配或签名无效时镜像服务器返回 401。宿主机与主控需同步升级，旧版宿主机无法通过新的下载鉴权；
 - 已存在且 SHA256 相同的母镜像直接复用；已存在但内容不同则拒绝覆盖，避免破坏引用母镜像的已有实例差分盘；
 - 不同版本必须使用不同文件名。主控 `create.image_path` 只传文件名，例如 `ubuntu-24.04.qcow2`，不传 URL、绝对路径或其他目录。
 
