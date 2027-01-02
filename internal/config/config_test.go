@@ -8,7 +8,7 @@ import (
 )
 
 func validConfig() Config {
-	return Config{MasterURL: "wss://example.com/api/v1/server/agent/ws", HostCode: "kvm-01", AgentToken: "secret", PublicIP: "192.0.2.10", Bridge: "br-public", DiskDir: "/home/instance", ImageDir: "/home/images", StateDir: "/home/agent/state", MaxInstances: 20, HeartbeatSeconds: 15, CreateConcurrency: 1, StopTimeoutSeconds: 90}
+	return Config{MasterURL: "wss://api.starloft.cn/api/v1/server/agent/ws", HostCode: "kvm-01", AgentToken: "secret", PublicIP: "192.0.2.10", Bridge: "br-public", DiskDir: "/home/instance", ImageDir: "/home/images", StateDir: "/home/agent/state", MaxInstances: 20, HeartbeatSeconds: 15, CreateConcurrency: 1, StopTimeoutSeconds: 90}
 }
 
 func TestLoad(t *testing.T) {
@@ -32,6 +32,36 @@ func TestRejectsInvalidMasterURL(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil {
 		t.Fatal("非 WebSocket 地址应被拒绝")
+	}
+}
+
+func TestMasterURLDomainLockedToStarloft(t *testing.T) {
+	cases := []struct {
+		url    string
+		wantOK bool
+	}{
+		{"wss://api.starloft.cn/api/v1/server/agent/ws", true},
+		{"wss://starloft.cn/api/v1/server/agent/ws", true},
+		{"wss://example.com/api/v1/server/agent/ws", false},
+		{"wss://api.starloft.cn.evil.com/api/v1/server/agent/ws", false},
+		{"wss://evil-starloft.cn/api/v1/server/agent/ws", false},
+		{"ws://api.starloft.cn/api/v1/server/agent/ws", false},
+	}
+	for _, tc := range cases {
+		cfg := validConfig()
+		cfg.MasterURL = tc.url
+		path := filepath.Join(t.TempDir(), "config.json")
+		body, _ := json.Marshal(cfg)
+		if err := os.WriteFile(path, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(path)
+		if tc.wantOK && err != nil {
+			t.Errorf("master_url=%q 应接受: %v", tc.url, err)
+		}
+		if !tc.wantOK && err == nil {
+			t.Errorf("master_url=%q 应被拒绝（主控域名锁定 starloft.cn）", tc.url)
+		}
 	}
 }
 

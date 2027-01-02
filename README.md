@@ -32,7 +32,7 @@ Linux KVM/QEMU 宿主机被控端。主动通过 WSS 连接主控，使用 `virs
 
 ## 构建
 
-要求 Go 1.24+：
+要求 Go 1.26+：
 
 ```bash
 go test ./...
@@ -64,13 +64,29 @@ make build
 
 ## 安装
 
+仓库根目录先构建好二进制（`make build`，产物 `./starloft-server-agent`），然后一条命令：
+
 ```bash
-cp config.example.json config.json
-# 编辑 config.json，生产必须使用 wss://。
 chmod +x scripts/*.sh
-sudo ./scripts/install.sh ./config.json ./starloft-server-agent
-# 如需沿用旧的 GitHub 镜像清单下载：最后再追加 ./images.json
+sudo ./scripts/install.sh
 ```
+
+首次安装（没有可沿用的配置）会进入交互式安装，逐项询问并生成 `/home/agent/config.json`（0600）：
+
+| 提示 | 说明 |
+|---|---|
+| 宿主机编码 host_code | 后台「服务器 → 宿主机」里的宿主机编码 |
+| Agent Token | 后台创建或轮换宿主机时显示的 32 位十六进制 Token（输入不回显） |
+| 宿主机公网 IPv4 | 自动探测默认路由源地址作为默认值，回车接受或手工输入 |
+| 公网网桥名 | 默认 `br-public`，回车接受 |
+| 最大实例数 | 默认 `50`，回车接受 |
+
+主控地址已锁定为 `wss://api.starloft.cn/api/v1/server/agent/ws`：交互安装不询问，也不能改成其它域名；安装器与被控端 `config.Load` 都会校验 `master_url` 必须是以 `starloft.cn` 为后缀的 `wss://` 地址。确认参数后自动完成依赖安装、配置写入、二进制安装、systemd 服务和网桥配置。
+
+- 已有安装时再次执行 `sudo ./scripts/install.sh` 会自动沿用 `/home/agent/config.json`，无需交互（用于升级二进制/配置）。
+- `sudo ./scripts/install.sh --reconfigure`：忽略已有配置，重新交互输入参数。
+- 交互参数也可用环境变量预先提供（无人值守）：`STARLOFT_HOST_CODE`、`STARLOFT_AGENT_TOKEN`、`STARLOFT_PUBLIC_IP`、`STARLOFT_BRIDGE`、`STARLOFT_MAX_INSTANCES`、`STARLOFT_DISK_DIR`、`STARLOFT_IMAGE_DIR`、`STARLOFT_STATE_DIR`；`STARLOFT_ASSUME_YES=1` 跳过确认。
+- 仍支持显式配置：`sudo ./scripts/install.sh ./config.json ./starloft-server-agent`（`master_url` 同样受 `starloft.cn` 域名锁定约束）。
 
 安装器安装依赖、配置、二进制和 systemd 服务，并保证网桥就绪；**不配置 NAT**。默认不下载母镜像，由后台镜像服务器下发拉取。Ubuntu/netplan 宿主机上若 `config.bridge` 不存在或不健康，安装器会自动创建/修复网桥并迁移宿主机公网 IP（见下节）；其他发行版或网络管理方式仍需运维预先配置网桥。
 
@@ -125,7 +141,7 @@ sudo python3 /home/agent/network-backup/<时间>/rollback.py --rollback /home/ag
 
 | 字段 | 说明 |
 |---|---|
-| `master_url` | 完整主控 WebSocket 地址，不含 token |
+| `master_url` | 主控 WebSocket 地址，固定 `wss://api.starloft.cn/api/v1/server/agent/ws`（域名锁定 `starloft.cn`） |
 | `host_code` | 后台宿主机唯一编码 |
 | `agent_token` | 后台生成密钥 |
 | `public_ip` | 宿主机独立公网 IPv4，仅标识与冲突校验 |

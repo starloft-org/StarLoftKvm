@@ -292,7 +292,7 @@ EOF
 write_config() {
     cat >"$1" <<EOF
 {
-  "master_url": "wss://example.com/api/v1/server/agent/ws",
+  "master_url": "wss://api.starloft.cn/api/v1/server/agent/ws",
   "host_code": "kvm-test-01",
   "agent_token": "test-token",
   "public_ip": "192.0.2.10",
@@ -365,6 +365,13 @@ run_fetch() { run_with_env "$STUB_DIR" bash "$FETCH_SH" "$@"; }
 
 capture() {
     OUTPUT="$("$@" 2>&1)"
+    STATUS=$?
+}
+
+capture_stdin() { # <stdin text> <cmd...>
+    local input="$1"
+    shift
+    OUTPUT="$(printf '%s' "$input" | "$@" 2>&1)"
     STATUS=$?
 }
 
@@ -829,6 +836,64 @@ case_image_dir_override() {
     finish_case
 }
 
+# 24：交互式一键安装 + 主控域名锁定
+case_interactive_install() {
+    new_case '24 交互式一键安装：无参数询问全部参数并锁定 starloft.cn'
+    reset_packages
+    install_packages
+    unset STARLOFT_HOST_CODE STARLOFT_AGENT_TOKEN STARLOFT_PUBLIC_IP STARLOFT_BRIDGE STARLOFT_MAX_INSTANCES \
+        STARLOFT_DISK_DIR STARLOFT_IMAGE_DIR STARLOFT_STATE_DIR STARLOFT_ASSUME_YES 2>/dev/null
+    export STARLOFT_DISK_DIR="$WORK/instance" STARLOFT_IMAGE_DIR="$WORK/images" STARLOFT_STATE_DIR="$WORK/state"
+    # 模拟已构建好二进制的仓库目录，无参数安装时默认使用 <仓库>/starloft-server-agent
+    mkdir -p "$WORK/repo/scripts" "$WORK/repo/deploy"
+    cp "$INSTALL_SH" "$WORK/repo/scripts/install.sh"
+    cp "$SERVICE_TEMPLATE" "$WORK/repo/deploy/starloft-server-agent.service"
+    cp "$WORK/agent-src" "$WORK/repo/starloft-server-agent"
+    chmod +x "$WORK/repo/starloft-server-agent"
+    # host_code、首次输错被拒的 token、正确 token、public_ip、bridge 回车、最大实例数回车、确认 y
+    local token='0123456789abcdef0123456789abcdef'
+    capture_stdin $'kvm-test-01\nbad-token\n'"${token}"$'\n192.0.2.10\n\n\ny\n' \
+        run_with_env "$STUB_DIR" bash "$WORK/repo/scripts/install.sh" --reconfigure
+    check_exit_zero || true
+    local cfg="$WORK/agent/config.json"
+    check '交互安装应写出配置' test -f "$cfg" || true
+    check_contains '主控地址应锁定 starloft.cn' 'wss://api.starloft.cn/api/v1/server/agent/ws' "$(cat "$cfg" 2>/dev/null)" || true
+    check_contains '应写入 host_code' '"host_code": "kvm-test-01"' "$(cat "$cfg" 2>/dev/null)" || true
+    check_contains '应写入 agent_token' "\"agent_token\": \"${token}\"" "$(cat "$cfg" 2>/dev/null)" || true
+    check_contains '应写入 public_ip' '"public_ip": "192.0.2.10"' "$(cat "$cfg" 2>/dev/null)" || true
+    check_contains '网桥回车应取默认 br-public' '"bridge": "br-public"' "$(cat "$cfg" 2>/dev/null)" || true
+    check_contains '最大实例数回车应取默认 50' '"max_instances": 50' "$(cat "$cfg" 2>/dev/null)" || true
+    check_contains '应提示 Token 格式错误并重试' '32 位十六进制' "$OUTPUT" || true
+    check_contains '应打印主控锁定提示' '主控地址已锁定' "$OUTPUT" || true
+    unset STARLOFT_DISK_DIR STARLOFT_IMAGE_DIR STARLOFT_STATE_DIR
+    finish_case
+
+    new_case '24 主控域名锁定：非 starloft.cn 的 master_url 被拒绝'
+    reset_packages
+    install_packages
+    write_config "$WORK/agent/config.json" "$WORK/instance" "$WORK/images" "$WORK/state"
+    sed -i 's#wss://api.starloft.cn/#wss://api.example.com/#' "$WORK/agent/config.json"
+    capture run_install "$WORK/agent/config.json" "$WORK/agent-src"
+    check_exit_nonzero || true
+    check_contains '应提示主控域名已锁定' 'starloft.cn' "$OUTPUT" || true
+    finish_case
+
+    new_case '24 无参数一键升级：自动沿用已安装配置，无需交互'
+    reset_packages
+    install_packages
+    write_config "$WORK/agent/config.json" "$WORK/instance" "$WORK/images" "$WORK/state"
+    mkdir -p "$WORK/repo/scripts" "$WORK/repo/deploy"
+    cp "$INSTALL_SH" "$WORK/repo/scripts/install.sh"
+    cp "$SERVICE_TEMPLATE" "$WORK/repo/deploy/starloft-server-agent.service"
+    cp "$WORK/agent-src" "$WORK/repo/starloft-server-agent"
+    chmod +x "$WORK/repo/starloft-server-agent"
+    capture run_with_env "$STUB_DIR" bash "$WORK/repo/scripts/install.sh"
+    check_exit_zero || true
+    check_contains '应提示沿用已安装配置' '检测到已安装配置' "$OUTPUT" || true
+    check_contains '原 host_code 应保留' '"host_code": "kvm-test-01"' "$(cat "$WORK/agent/config.json" 2>/dev/null)" || true
+    finish_case
+}
+
 main() {
     make_stubs
     printf '隔离测试桩目录: %s\n' "$STUB_ROOT"
@@ -843,6 +908,7 @@ main() {
         case_bridge_health
         case_arping
         case_image_dir_override
+        case_interactive_install
     )
     if [[ -n "${CASE_FILTER:-}" ]]; then
         # shellcheck disable=SC2086

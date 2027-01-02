@@ -2,18 +2,28 @@
 set -Eeuo pipefail
 
 # 以 root 在 KVM 宿主机执行。不会配置 NAT；网桥缺失或不健康时调用 setup-bridge.py。
-# 用法：sudo ./scripts/install.sh /path/to/config.json /path/to/starloft-server-agent [images.json]
+# 用法：
+#   sudo ./scripts/install.sh                      一键安装/升级：已有配置自动沿用；首次安装交互输入参数
+#   sudo ./scripts/install.sh --reconfigure        忽略已有配置，重新交互输入参数
+#   sudo ./scripts/install.sh config.json [binary] [images.json]   指定配置安装
 # 不传 images.json 时只安装 agent；母镜像由后台镜像服务器上传并下发到宿主机。
+# 主控地址已锁定为 wss://api.starloft.cn/api/v1/server/agent/ws，交互安装时不询问、也不允许其它域名。
 # 仅更新母镜像（fetch-images.sh 调用）：INSTALL_ONLY_IMAGES=1，只下载与校验，不装包、不动服务与配置。
 #
 # 可覆盖的环境变量：INSTALL_PREFIX（默认 /home/agent）、IMAGE_DIR（仅显式设置时与 config.image_dir 比对）、
 # GITHUB_TOKEN、STARLOFT_SETUP_BRIDGE、STARLOFT_BRIDGE_WATCHDOG、STARLOFT_LEGACY_DATA_ROOT、
 # STARLOFT_DATA_MIGRATE、STARLOFT_NETWORK_BACKUP_DIR。
+# 交互式安装的参数也可用环境变量预先提供（适合无人值守）：
+#   STARLOFT_HOST_CODE、STARLOFT_AGENT_TOKEN、STARLOFT_PUBLIC_IP、STARLOFT_BRIDGE、STARLOFT_MAX_INSTANCES、
+#   STARLOFT_DISK_DIR、STARLOFT_IMAGE_DIR、STARLOFT_STATE_DIR、STARLOFT_ASSUME_YES=1。
 # 以下仅供隔离测试使用，生产不要设置：STARLOFT_INSTALL_TESTING、STARLOFT_SYSTEMD_DIR、
 # STARLOFT_OS_RELEASE、STARLOFT_SYS_CLASS_NET、STARLOFT_SETUP_BRIDGE_SCRIPT。
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-CONFIG_SOURCE="${1:-${ROOT_DIR}/config.example.json}"
+MASTER_URL="wss://api.starloft.cn/api/v1/server/agent/ws"
+MASTER_DOMAIN="starloft.cn"
+CONFIG_SOURCE="${1:-}"
+CONFIG_ARG="${1:-}"
 BINARY_SOURCE="${2:-${ROOT_DIR}/starloft-server-agent}"
 MANIFEST="${3:-}"
 INSTALL_PREFIX="${INSTALL_PREFIX:-/home/agent}"
@@ -166,14 +176,21 @@ check_kvm_device() {
 parse_config() {
     local config="$1" out="$2" err="$3"
     CLEANUP_PATHS+=("$out" "$err")
-    if ! python3 - "$config" >"$out" 2>"$err" <<'PY'
+if ! python3 - "$config" >"$out" 2>"$err" <<'PY'
 import ipaddress, json, sys
+from urllib.parse import urlparse
 
 with open(sys.argv[1], encoding='utf-8') as f:
     config = json.load(f)
 for key in ('master_url', 'host_code', 'agent_token', 'public_ip', 'bridge', 'disk_dir', 'image_dir', 'state_dir'):
     if not config.get(key):
         raise SystemExit('配置缺少 ' + key)
+master = urlparse(config['master_url'])
+master_host = (master.hostname or '').lower()
+if master.scheme != 'wss':
+    raise SystemExit('master_url 必须使用 wss://（主控地址已锁定为 starloft.cn）')
+if master_host != 'starloft.cn' and not master_host.endswith('.starloft.cn'):
+    raise SystemExit('master_url 的主控域名必须属于 starloft.cn（已锁定），当前: ' + (master_host or '无效'))
 ipaddress.IPv4Address(config['public_ip'])
 for key in ('bridge', 'disk_dir', 'image_dir', 'state_dir'):
     print(config[key])
@@ -850,20 +867,240 @@ install_agent() {
     fi
 }
 
-main() {
-    is_true "$TESTING" || [[ $EUID -eq 0 ]] || die '请使用 root 或 sudo 执行'
-    [[ -f "$CONFIG_SOURCE" ]] || die "配置文件不存在: ${CONFIG_SOURCE}"
-    if [[ -n "$MANIFEST" ]]; then
-        [[ -f "$MANIFEST" ]] || die "镜像清单不存在: ${MANIFEST}"
+# ---------------------------------------------------------------------------
+# 交互式一键安装：无参数运行且没有可沿用配置时，逐项询问并生成配置
+# ---------------------------------------------------------------------------
+
+valid_ipv4() {
+    local ip="$1" o1 o2 o3 o4 o
+    [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+    IFS=. read -r o1 o2 o3 o4 <<<"$ip"
+    for o in "$o1" "$o2" "$o3" "$o4"; do
+        (( 10#$o <= 255 )) || return 1
+    done
+    return 0
+}
+
+valid_bridge() {
+    local name="$1"
+    [[ "$name" =~ ^[A-Za-z0-9_.-]{1,15}$ && "$name" != "." && "$name" != ".." ]]
+}
+
+valid_max_instances() {
+    [[ "$1" =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 10000 ))
+}
+
+# detect_public_ip：取默认路由的源地址作为交互提示默认值；探测失败返回空。
+detect_public_ip() {
+    local value=""
+    if command -v ip >/dev/null 2>&1; then
+        value="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit }}')" || value=""
     fi
+    if [[ -z "$value" ]] && command -v hostname >/dev/null 2>&1; then
+        value="$(hostname -I 2>/dev/null | awk '{print $1}')" || value=""
+    fi
+    if [[ -n "$value" ]] && valid_ipv4 "$value"; then
+        printf '%s' "$value"
+    fi
+    return 0
+}
+
+# prompt_line <提示> [silent]：提示写 stderr，只把去掉首尾空白的答案写 stdout。
+prompt_line() {
+    local prompt="$1" silent="${2:-0}" answer=""
+    printf '%s' "$prompt" >&2
+    if [[ "$silent" == "1" ]]; then
+        IFS= read -r -s answer || { printf '\n' >&2; return 1; }
+        printf '\n' >&2
+    else
+        IFS= read -r answer || return 1
+    fi
+    answer="${answer#"${answer%%[![:space:]]*}"}"
+    answer="${answer%"${answer##*[![:space:]]}"}"
+    printf '%s' "$answer"
+}
+
+generate_interactive_config() {
+    note '未检测到已有配置，进入交互式安装。'
+    note "主控地址已锁定为 ${MASTER_URL}"
+    note '宿主机编码与 Agent Token 在后台 https://admin.starloft.cn 「服务器 → 宿主机」中查看。'
+
+    local host_code="${STARLOFT_HOST_CODE:-}"
+    if [[ -n "$host_code" ]]; then
+        [[ "$host_code" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$ ]] || die 'STARLOFT_HOST_CODE 格式无效'
+    else
+        while true; do
+            host_code="$(prompt_line '宿主机编码 host_code: ')" || die '输入已结束，安装中止'
+            [[ "$host_code" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$ ]] && break
+            warn '格式无效：需以字母或数字开头，只能包含字母、数字、点、下划线和连字符，最长 63 字符'
+        done
+    fi
+
+    local agent_token="${STARLOFT_AGENT_TOKEN:-}"
+    if [[ -n "$agent_token" ]]; then
+        [[ "$agent_token" =~ ^[0-9a-fA-F]{32}$ ]] || die 'STARLOFT_AGENT_TOKEN 应为 32 位十六进制字符串'
+    else
+        while true; do
+            agent_token="$(prompt_line 'Agent Token（后台创建/轮换宿主机时显示，输入不回显）: ' 1)" || die '输入已结束，安装中止'
+            [[ "$agent_token" =~ ^[0-9a-fA-F]{32}$ ]] && break
+            warn 'Agent Token 应为 32 位十六进制字符串，请重新粘贴后台显示的完整 Token'
+        done
+    fi
+
+    local public_ip="${STARLOFT_PUBLIC_IP:-}" default_ip prompt
+    if [[ -n "$public_ip" ]]; then
+        valid_ipv4 "$public_ip" || die 'STARLOFT_PUBLIC_IP 必须是合法的 IPv4 地址'
+    else
+        default_ip="$(detect_public_ip)"
+        if [[ -n "$default_ip" ]]; then
+            prompt="宿主机公网 IPv4 [${default_ip}]: "
+        else
+            prompt='宿主机公网 IPv4（如 114.66.10.116）: '
+        fi
+        while true; do
+            public_ip="$(prompt_line "$prompt")" || die '输入已结束，安装中止'
+            [[ -z "$public_ip" ]] && public_ip="$default_ip"
+            valid_ipv4 "$public_ip" && break
+            warn '请输入合法的 IPv4 地址（如 114.66.10.116）'
+        done
+    fi
+
+    local bridge="${STARLOFT_BRIDGE:-}"
+    if [[ -n "$bridge" ]]; then
+        valid_bridge "$bridge" || die 'STARLOFT_BRIDGE 无效：只能包含字母、数字、点、下划线和连字符，最长 15 字符'
+    else
+        while true; do
+            bridge="$(prompt_line '公网网桥名 [br-public]: ')" || die '输入已结束，安装中止'
+            [[ -z "$bridge" ]] && bridge="br-public"
+            valid_bridge "$bridge" && break
+            warn '网桥名无效：只能包含字母、数字、点、下划线和连字符，最长 15 字符'
+        done
+    fi
+
+    local max_instances="${STARLOFT_MAX_INSTANCES:-}"
+    if [[ -n "$max_instances" ]]; then
+        valid_max_instances "$max_instances" || die 'STARLOFT_MAX_INSTANCES 必须在 1-10000 之间'
+    else
+        while true; do
+            max_instances="$(prompt_line '最大实例数 [50]: ')" || die '输入已结束，安装中止'
+            [[ -z "$max_instances" ]] && max_instances=50
+            valid_max_instances "$max_instances" && break
+            warn '最大实例数必须是 1-10000 的整数'
+        done
+    fi
+
+    local disk_dir="${STARLOFT_DISK_DIR:-/home/instance}"
+    local image_dir="${STARLOFT_IMAGE_DIR:-/home/images}"
+    local state_dir="${STARLOFT_STATE_DIR:-${INSTALL_PREFIX}/state}"
+    local directory
+    for directory in "$disk_dir" "$image_dir" "$state_dir"; do
+        is_absolute_dir "$directory" || die "数据目录必须是绝对路径: ${directory}"
+    done
+
+    note ''
+    note '安装参数：'
+    note "  主控地址（已锁定）: ${MASTER_URL}"
+    note "  宿主机编码: ${host_code}"
+    note "  Agent Token: 已填写（${#agent_token} 位）"
+    note "  公网 IPv4: ${public_ip}"
+    note "  网桥: ${bridge}"
+    note "  最大实例数: ${max_instances}"
+    note "  程序目录: ${INSTALL_PREFIX}"
+    note "  实例目录: ${disk_dir}"
+    note "  镜像目录: ${image_dir}"
+    note "  状态目录: ${state_dir}"
+    if ! is_true "${STARLOFT_ASSUME_YES:-0}"; then
+        local answer
+        answer="$(prompt_line '确认开始安装？[Y/n]: ')" || die '输入已结束，安装中止'
+        if [[ -n "$answer" && ! "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+            die '已取消安装'
+        fi
+    fi
+
+    local file
+    file="$(mktemp "${TMPDIR:-/tmp}/starloft-agent-config.XXXXXX")" || die '无法创建临时配置'
+    CLEANUP_PATHS+=("$file")
+    (
+        umask 077
+        cat >"$file" <<EOF
+{
+ "master_url": "${MASTER_URL}",
+ "host_code": "${host_code}",
+ "agent_token": "${agent_token}",
+ "public_ip": "${public_ip}",
+ "bridge": "${bridge}",
+ "disk_dir": "${disk_dir}",
+ "image_dir": "${image_dir}",
+ "state_dir": "${state_dir}",
+ "max_instances": ${max_instances},
+ "heartbeat_seconds": 15,
+ "create_concurrency": 1,
+ "stop_timeout_seconds": 90
+}
+EOF
+    )
+    chmod 600 "$file"
+    CONFIG_SOURCE="$file"
+}
+
+# resolve_config_source <force_interactive>：显式参数 > 已有安装配置 > 仓库 config.json > 交互生成
+resolve_config_source() {
+    local force="${1:-0}" candidate
+    if [[ -n "$CONFIG_ARG" ]]; then
+        [[ -f "$CONFIG_ARG" ]] || die "配置文件不存在: $CONFIG_ARG"
+        CONFIG_SOURCE="$CONFIG_ARG"
+        return 0
+    fi
+    if ! is_true "$force"; then
+        for candidate in "${INSTALL_PREFIX}/config.json" "/etc/starloft-server-agent/config.json" "/usr/local/bin/config.json"; do
+            if [[ -f "$candidate" ]]; then
+                note "检测到已安装配置 ${candidate}，直接沿用（重新交互配置请加 --reconfigure）"
+                CONFIG_SOURCE="$candidate"
+                return 0
+            fi
+        done
+        if [[ -f "${ROOT_DIR}/config.json" ]]; then
+            note "使用已有配置 ${ROOT_DIR}/config.json（重新交互配置请加 --reconfigure）"
+            CONFIG_SOURCE="${ROOT_DIR}/config.json"
+            return 0
+        fi
+    fi
+    generate_interactive_config
+}
+
+main() {
+    local force_interactive=0
+    if [[ "${1:-}" == "--reconfigure" || "${1:-}" == "-i" ]]; then
+        force_interactive=1
+        shift
+    fi
+    CONFIG_ARG="${1:-}"
+    CONFIG_SOURCE="$CONFIG_ARG"
+    BINARY_SOURCE="${2:-${ROOT_DIR}/starloft-server-agent}"
+    MANIFEST="${3:-}"
+
+    is_true "$TESTING" || [[ $EUID -eq 0 ]] || die '请使用 root 或 sudo 执行'
+
+    if is_true "$ONLY_IMAGES"; then
+        [[ -n "$CONFIG_ARG" ]] || die '仅更新镜像需要显式指定 config.json 路径'
+        [[ -f "$CONFIG_ARG" ]] || die "配置文件不存在: $CONFIG_ARG"
+        [[ -n "$MANIFEST" ]] || die '仅更新镜像需要第 3 个参数指定镜像清单 images.json'
+        [[ -f "$MANIFEST" ]] || die "镜像清单不存在: ${MANIFEST}"
+        if [[ -n "$IMAGE_DIR_OVERRIDE" ]] && ! is_absolute_dir "$IMAGE_DIR_OVERRIDE"; then
+            die "IMAGE_DIR 必须是绝对目录: ${IMAGE_DIR_OVERRIDE}"
+        fi
+        run_images_only
+        return 0
+    fi
+
     if [[ -n "$IMAGE_DIR_OVERRIDE" ]] && ! is_absolute_dir "$IMAGE_DIR_OVERRIDE"; then
         die "IMAGE_DIR 必须是绝对目录: ${IMAGE_DIR_OVERRIDE}"
     fi
 
-    if is_true "$ONLY_IMAGES"; then
-        [[ -n "$MANIFEST" ]] || die '仅更新镜像需要第 3 个参数指定镜像清单 images.json'
-        run_images_only
-        return 0
+    resolve_config_source "$force_interactive"
+    [[ -f "$CONFIG_SOURCE" ]] || die "配置文件不存在: ${CONFIG_SOURCE}"
+    if [[ -n "$MANIFEST" ]]; then
+        [[ -f "$MANIFEST" ]] || die "镜像清单不存在: ${MANIFEST}"
     fi
     install_agent
 }
