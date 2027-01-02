@@ -130,7 +130,7 @@ func parseDomstats(output string) domstatsValues {
 	return v
 }
 
-func (r *Runner) collectInstanceUsage(ctx context.Context, rec InstanceRecord) (protocol.InstanceUsage, bool) {
+func (r *Runner) collectInstanceUsage(ctx context.Context, rec InstanceRecord, prime bool) (protocol.InstanceUsage, bool) {
 	itemCtx, cancel := withTimeout(ctx, instanceUsageTimeout)
 	defer cancel()
 	out, err := r.runHost(itemCtx, "virsh", "domstats", "--balloon", "--block", "--interface", "--cpu-total", rec.InstanceNo)
@@ -139,13 +139,7 @@ func (r *Runner) collectInstanceUsage(ctx context.Context, rec InstanceRecord) (
 		return protocol.InstanceUsage{}, false
 	}
 	values := parseDomstats(out)
-	now := time.Now()
-	cur := usageCounters{
-		at: now, cpuTimeNs: values.CPUtimeNs,
-		diskReadBytes: values.DiskReadBytes, diskWriteBytes: values.DiskWriteBytes,
-		diskReadOps: values.DiskReadOps, diskWriteOps: values.DiskWriteOps,
-		netRxBytes: values.NetRxBytes, netTxBytes: values.NetTxBytes,
-	}
+	at := time.Now()
 	key := "instance:" + rec.InstanceNo
 	r.usageMu.Lock()
 	var prev *usageCounters
@@ -153,6 +147,33 @@ func (r *Runner) collectInstanceUsage(ctx context.Context, rec InstanceRecord) (
 		copy := old
 		prev = &copy
 	}
+	r.usageMu.Unlock()
+	if prev == nil && prime {
+		// 实时查看首次没有历史计数：用 500ms 间隔的两次 domstats 计算当前速率与 CPU。
+		first := usageCounters{
+			at: at, cpuTimeNs: values.CPUtimeNs,
+			diskReadBytes: values.DiskReadBytes, diskWriteBytes: values.DiskWriteBytes,
+			diskReadOps: values.DiskReadOps, diskWriteOps: values.DiskWriteOps,
+			netRxBytes: values.NetRxBytes, netTxBytes: values.NetTxBytes,
+		}
+		select {
+		case <-itemCtx.Done():
+			return protocol.InstanceUsage{}, false
+		case <-time.After(500 * time.Millisecond):
+		}
+		if second, secondErr := r.runHost(itemCtx, "virsh", "domstats", "--balloon", "--block", "--interface", "--cpu-total", rec.InstanceNo); secondErr == nil {
+			values = parseDomstats(second)
+			at = time.Now()
+		}
+		prev = &first
+	}
+	cur := usageCounters{
+		at: at, cpuTimeNs: values.CPUtimeNs,
+		diskReadBytes: values.DiskReadBytes, diskWriteBytes: values.DiskWriteBytes,
+		diskReadOps: values.DiskReadOps, diskWriteOps: values.DiskWriteOps,
+		netRxBytes: values.NetRxBytes, netTxBytes: values.NetTxBytes,
+	}
+	r.usageMu.Lock()
 	metrics := computeUsage(prev, cur, rec.Params.VCPU)
 	r.usagePrev[key] = cur
 	r.usageMu.Unlock()
@@ -184,7 +205,7 @@ func (r *Runner) CollectInstanceUsages(ctx context.Context) []protocol.InstanceU
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if item, ok := r.collectInstanceUsage(ctx, rec); ok {
+			if item, ok := r.collectInstanceUsage(ctx, rec, false); ok {
 				slots[i] = &item
 			}
 		}(i, rec)

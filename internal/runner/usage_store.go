@@ -109,7 +109,7 @@ func (r *Runner) QueryUsage(ctx context.Context, q protocol.UsageQuery) (protoco
 	if q.Live {
 		switch strings.ToLower(strings.TrimSpace(q.Scope)) {
 		case "host":
-			host := r.CollectHostUsage()
+			host := r.collectHostUsage(true)
 			return protocol.UsageQueryResult{Host: []protocol.StoredHostUsage{{
 				Timestamp: now.Unix(), UsageMetrics: host.UsageMetrics,
 			}}}, nil
@@ -122,7 +122,7 @@ func (r *Runner) QueryUsage(ctx context.Context, q protocol.UsageQuery) (protoco
 			if err != nil {
 				return protocol.UsageQueryResult{}, errors.New("实例不存在或已删除")
 			}
-			item, ok := r.collectInstanceUsage(ctx, rec)
+			item, ok := r.collectInstanceUsage(ctx, rec, true)
 			if !ok {
 				return protocol.UsageQueryResult{}, errors.New("采集实例实时用量失败")
 			}

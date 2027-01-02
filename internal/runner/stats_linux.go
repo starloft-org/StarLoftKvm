@@ -108,11 +108,16 @@ func readHostNetCounters() (rxBytes, txBytes uint64) {
 
 // CollectHostUsage 采集宿主机 CPU、内存、磁盘 I/O 与网络速率。
 func (r *Runner) CollectHostUsage() protocol.HostUsage {
+	return r.collectHostUsage(false)
+}
+
+func (r *Runner) collectHostUsage(prime bool) protocol.HostUsage {
 	stats := r.HostStats()
 	readBytes, writeBytes, readOps, writeOps := readHostDiskCounters()
 	rxBytes, txBytes := readHostNetCounters()
+	at := time.Now()
 	cur := usageCounters{
-		at: time.Now(), diskReadBytes: readBytes, diskWriteBytes: writeBytes,
+		at: at, diskReadBytes: readBytes, diskWriteBytes: writeBytes,
 		diskReadOps: readOps, diskWriteOps: writeOps, netRxBytes: rxBytes, netTxBytes: txBytes,
 	}
 	r.usageMu.Lock()
@@ -121,6 +126,20 @@ func (r *Runner) CollectHostUsage() protocol.HostUsage {
 		copy := old
 		prev = &copy
 	}
+	r.usageMu.Unlock()
+	if prev == nil && prime {
+		// 实时查看首次没有历史计数：用 500ms 间隔的两次计数计算当前磁盘/网络速率。
+		first := cur
+		time.Sleep(500 * time.Millisecond)
+		readBytes, writeBytes, readOps, writeOps = readHostDiskCounters()
+		rxBytes, txBytes = readHostNetCounters()
+		cur = usageCounters{
+			at: time.Now(), diskReadBytes: readBytes, diskWriteBytes: writeBytes,
+			diskReadOps: readOps, diskWriteOps: writeOps, netRxBytes: rxBytes, netTxBytes: txBytes,
+		}
+		prev = &first
+	}
+	r.usageMu.Lock()
 	metrics := computeUsage(prev, cur, 0)
 	r.usagePrev["host"] = cur
 	r.usageMu.Unlock()

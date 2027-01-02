@@ -15,5 +15,9 @@ func (r *Runner) HostStats() protocol.Heartbeat {
 
 // CollectHostUsage 仅供非 Linux 本地编译；真实宿主机不运行此实现。
 func (r *Runner) CollectHostUsage() protocol.HostUsage {
+	return r.collectHostUsage(false)
+}
+
+func (r *Runner) collectHostUsage(prime bool) protocol.HostUsage {
 	return protocol.HostUsage{}
 }
